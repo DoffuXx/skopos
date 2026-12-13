@@ -1,28 +1,28 @@
+use crate::theme::{Rgb, Theme};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
 use syntect::{
     easy::HighlightLines,
-    highlighting::{FontStyle, Theme, ThemeSet},
+    highlighting::{
+        Color as SyntaxColor, FontStyle, ScopeSelectors, StyleModifier, Theme as SyntaxTheme,
+        ThemeItem, ThemeSettings,
+    },
     parsing::{SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
 };
 
 pub struct Highlighter {
     syntaxes: SyntaxSet,
-    theme: Theme,
+    theme: SyntaxTheme,
 }
 
 impl Highlighter {
-    pub fn new() -> Self {
-        let mut themes = ThemeSet::load_defaults();
+    pub fn new(theme: &Theme) -> Self {
         Self {
             syntaxes: SyntaxSet::load_defaults_newlines(),
-            theme: themes
-                .themes
-                .remove("base16-ocean.dark")
-                .unwrap_or_default(),
+            theme: syntax_theme(theme),
         }
     }
 
@@ -82,13 +82,82 @@ fn convert(style: syntect::highlighting::Style) -> Style {
     out
 }
 
+// TextMate scope selectors mapped onto the palette; the most specific selector wins.
+fn syntax_theme(t: &Theme) -> SyntaxTheme {
+    let color = |c: Rgb| SyntaxColor {
+        r: c.0,
+        g: c.1,
+        b: c.2,
+        a: 255,
+    };
+    let rules: [(&str, Rgb, bool); 19] = [
+        ("comment", t.dim, false),
+        ("string", t.green, false),
+        ("constant.character.escape", t.orange, false),
+        (
+            "constant.numeric, constant.language, constant.other",
+            t.purple,
+            false,
+        ),
+        ("keyword, storage", t.red, false),
+        ("keyword.operator", t.orange, false),
+        (
+            "entity.name.function, support.function, meta.function-call",
+            t.blue,
+            false,
+        ),
+        (
+            "entity.name.type, entity.name.class, support.class, support.type, storage.type",
+            t.yellow,
+            false,
+        ),
+        ("variable", t.blue, false),
+        ("variable.language", t.purple, false),
+        ("entity.name.tag", t.red, false),
+        ("entity.other.attribute-name", t.yellow, false),
+        ("markup.inserted, meta.diff.header.to-file", t.green, false),
+        ("markup.deleted, meta.diff.header.from-file", t.red, false),
+        (
+            "meta.diff.range, meta.diff.index, meta.separator",
+            t.aqua,
+            false,
+        ),
+        ("markup.heading", t.yellow, true),
+        ("markup.bold", t.fg, true),
+        ("punctuation.definition.comment", t.dim, false),
+        ("invalid", t.red, false),
+    ];
+    SyntaxTheme {
+        name: None,
+        author: None,
+        settings: ThemeSettings {
+            foreground: Some(color(t.fg)),
+            ..ThemeSettings::default()
+        },
+        scopes: rules
+            .into_iter()
+            .map(|(selector, rgb, bold)| ThemeItem {
+                scope: selector
+                    .parse::<ScopeSelectors>()
+                    .expect("built-in scope selector"),
+                style: StyleModifier {
+                    foreground: Some(color(rgb)),
+                    background: None,
+                    font_style: bold.then_some(FontStyle::BOLD),
+                },
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Highlighter;
+    use crate::theme::Theme;
 
     #[test]
     fn highlights_and_keeps_text_intact() {
-        let hl = Highlighter::new();
+        let hl = Highlighter::new(&Theme::default());
         let code = "<?php\n$a = 1;\necho \"hi\";\n";
         let lines = hl.lines(code, hl.by_extension("php").unwrap());
         let rebuilt: Vec<String> = lines
@@ -101,7 +170,7 @@ mod tests {
 
     #[test]
     fn maps_ts_and_detects_diff() {
-        let hl = Highlighter::new();
+        let hl = Highlighter::new(&Theme::default());
         assert!(hl.by_extension("tsx").is_some());
         assert_eq!(hl.detect("diff --git a/x b/x\n+1").unwrap().name, "Diff");
         assert!(hl.detect("plain output\nmore").is_none());

@@ -1,0 +1,20 @@
+# Custom Skopos theme. Use it with:  skopos --theme examples/theme.toml
+# or copy it to ~/.config/skopos/theme.toml to make it the default.
+#
+# Every key is optional. Colors are #rrggbb. `base` picks the starting palette
+# (default or gruvbox); anything you set below overrides it.
+base = "gruvbox"
+
+# Background of the whole screen. "none" keeps your terminal's own background.
+bg = "#1d2021"
+
+fg = "#ebdbb2"        # plain text
+dim = "#7c6f64"       # comments, borders, labels
+red = "#fb4934"       # errors, blocked calls, deleted diff lines, keywords
+green = "#b8bb26"     # success, strings, added diff lines
+yellow = "#fabd2f"    # your prompts, types
+blue = "#83a598"      # functions, variables
+purple = "#d3869b"    # numbers, constants
+aqua = "#8ec07c"      # commands, background tasks
+orange = "#fe8019"    # interrupted calls, operators
+selection = "#3c3836" # highlighted row
