@@ -1,11 +1,14 @@
+mod ask;
 mod highlight;
 mod icons;
 mod mask;
+mod md;
 mod parse;
 mod tail;
 mod theme;
 mod ui;
 
+use ask::{Ask, Reply};
 use color_eyre::eyre::eyre;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use highlight::Highlighter;
@@ -18,10 +21,15 @@ use ratatui::{
     text::Text,
     widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
 };
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender},
+    time::Duration,
+};
 use tail::{LiveOutput, Tailer};
 use theme::Theme;
-use ui::{Look, detail_text, row, view_text};
+use ui::{Look, ask_lines, detail_text, row, view_text};
 
 const SCROLL_STEP: u16 = 10;
 // Only the end of a background log matters; this bounds the per-frame read.
@@ -87,7 +95,8 @@ fn main() -> color_eyre::Result<()> {
     result
 }
 
-type Cache = Option<((usize, usize), Text<'static>)>;
+// Keyed by (row, output length, pane width): tables re-flow when the pane resizes.
+type Cache = Option<((usize, usize, u16), Text<'static>)>;
 
 struct App {
     path: PathBuf,
@@ -106,12 +115,19 @@ struct App {
     view_open: bool,
     view_scroll: u16,
     view_cache: Cache,
+    // Questions asked about a row from the details view, keyed by row; answers arrive from a thread.
+    asks: HashMap<usize, Ask>,
+    // Some while the user is typing a question.
+    input: Option<String>,
+    tx: Sender<Reply>,
+    rx: Receiver<Reply>,
     follow: bool,
     running: bool,
 }
 
 impl App {
     fn new(path: PathBuf, look: Look) -> Self {
+        let (tx, rx) = mpsc::channel();
         Self {
             tailer: Tailer::new(path.clone()),
             path,
@@ -126,6 +142,10 @@ impl App {
             view_open: false,
             view_scroll: 0,
             view_cache: None,
+            asks: HashMap::new(),
+            input: None,
+            tx,
+            rx,
             follow: true,
             running: true,
         }
@@ -138,6 +158,9 @@ impl App {
                 for line in lines {
                     self.calls.feed(&line);
                 }
+            }
+            while let Ok((index, result)) = self.rx.try_recv() {
+                self.on_reply(index, result);
             }
             if self.follow && !self.calls.list.is_empty() {
                 self.state.select(Some(self.calls.list.len() - 1));
@@ -207,9 +230,15 @@ impl App {
             Some(call) => {
                 // Running and live calls change every frame, so only finished ones are cached.
                 let cacheable = live.is_none() && call.status != Status::Running;
-                let key = (selected.unwrap_or(0), call.output.len());
+                let key = (selected.unwrap_or(0), call.output.len(), right.width);
                 cached(&mut self.cache, key, cacheable, || {
-                    detail_text(call, live, &self.hl, &self.look)
+                    detail_text(
+                        call,
+                        live,
+                        &self.hl,
+                        &self.look,
+                        usize::from(right.width.saturating_sub(2)),
+                    )
                 })
             }
             None => Text::from("no calls yet").dim(),
@@ -240,10 +269,16 @@ impl App {
         };
         let live = live_output(call);
         let cacheable = live.is_none() && call.status != Status::Running;
-        let key = (index, call.output.len());
-        let text = cached(&mut self.view_cache, key, cacheable, || {
-            view_text(call, live, &self.hl, &self.look)
+        let key = (index, call.output.len(), area.width);
+        let width = usize::from(area.width.saturating_sub(2));
+        let mut text = cached(&mut self.view_cache, key, cacheable, || {
+            view_text(call, live, &self.hl, &self.look, width)
         });
+        // The answer is not cached: it changes when a reply lands, and it is short.
+        if let Some(ask) = self.asks.get(&index) {
+            text.lines
+                .extend(ask_lines(ask, width, &self.hl, &self.look));
+        }
         self.view_scroll = self.view_scroll.min(wrapped_overflow(&text, area));
         let title = format!(
             " {}{} · details ",
@@ -260,6 +295,15 @@ impl App {
     }
 
     fn render_footer(&self, frame: &mut Frame, footer: Rect) {
+        if let Some(input) = &self.input {
+            // Sending is the one action that leaves the machine, so the prompt says so.
+            let line = format!(
+                "ask Claude (sends this call's command and output) › {input}▏  enter send · esc cancel"
+            );
+            let style = Style::new().fg(self.look.theme.yellow.color());
+            frame.render_widget(Paragraph::new(line).style(style), footer);
+            return;
+        }
         let name = self
             .path
             .file_name()
@@ -284,7 +328,7 @@ impl App {
         .collect::<Vec<_>>()
         .join(" · ");
         let hints = if self.view_open {
-            "esc back · j/k scroll · J/K page · g/G top/bottom".to_string()
+            "esc back · j/k scroll · J/K page · g/G top/bottom · a ask Claude".to_string()
         } else {
             let follow = if self.follow { "follow" } else { "paused" };
             format!(
@@ -292,12 +336,15 @@ impl App {
                 self.calls.list.len()
             )
         };
-        frame.render_widget(Paragraph::new(format!("{context} · {hints}")).dim(), footer);
+        // Hints come first so a narrow terminal clips the file name, not the keys.
+        frame.render_widget(Paragraph::new(format!("{hints} · {context}")).dim(), footer);
     }
 
     fn on_key(&mut self, key: KeyEvent) {
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {
             self.running = false;
+        } else if self.view_open && self.input.is_some() {
+            self.on_input_key(key.code);
         } else if self.view_open {
             self.on_view_key(key.code);
         } else {
@@ -322,10 +369,58 @@ impl App {
             KeyCode::Char('K') | KeyCode::PageUp => {
                 self.view_scroll = self.view_scroll.saturating_sub(SCROLL_STEP)
             }
+            KeyCode::Char('a') => self.input = Some(String::new()),
             KeyCode::Char('g') => self.view_scroll = 0,
             // Clamped to the real end at render time.
             KeyCode::Char('G') => self.view_scroll = u16::MAX,
             _ => {}
+        }
+    }
+
+    fn on_input_key(&mut self, code: KeyCode) {
+        let Some(input) = self.input.as_mut() else {
+            return;
+        };
+        match code {
+            KeyCode::Esc => self.input = None,
+            KeyCode::Enter => self.send_question(),
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c) => input.push(c),
+            _ => {}
+        }
+    }
+
+    fn send_question(&mut self) {
+        let typed = self.input.take().unwrap_or_default();
+        let question = match typed.trim() {
+            "" => ask::DEFAULT_QUESTION.to_string(),
+            text => text.to_string(),
+        };
+        let Some(index) = self.state.selected() else {
+            return;
+        };
+        let Some(call) = self.calls.list.get(index) else {
+            return;
+        };
+        let prompt = ask::prompt(call, &question);
+        self.asks.insert(index, Ask::Pending { question });
+        ask::spawn(index, prompt, self.tx.clone());
+    }
+
+    fn on_reply(&mut self, index: usize, result: Result<String, String>) {
+        let Some(Ask::Pending { question }) = self.asks.remove(&index) else {
+            return;
+        };
+        let ask = match result {
+            Ok(answer) => Ask::Done { question, answer },
+            Err(error) => Ask::Failed { question, error },
+        };
+        self.asks.insert(index, ask);
+        // The answer sits at the end of the view; bring it into sight.
+        if self.view_open && self.state.selected() == Some(index) {
+            self.view_scroll = u16::MAX;
         }
     }
 
@@ -377,7 +472,7 @@ fn live_output(call: &Call) -> Option<LiveOutput> {
 
 fn cached(
     cache: &mut Cache,
-    key: (usize, usize),
+    key: (usize, usize, u16),
     cacheable: bool,
     build: impl FnOnce() -> Text<'static>,
 ) -> Text<'static> {

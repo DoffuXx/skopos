@@ -33,17 +33,24 @@ Use a release build: the syntax highlighter is slow in debug.
 | `g` / `G` | top / bottom (`G` resumes follow) |
 | `q` | quit |
 
-In the details view: `j`/`k` scroll a line, `J`/`K` a page, `g`/`G` top and bottom, `Esc`, `q` or `Enter` go back.
+In the details view: `j`/`k` scroll a line, `J`/`K` a page, `g`/`G` top and bottom, `a` asks Claude about the call, `Esc`, `q` or `Enter` go back.
 
 ## What it shows
 
 - Your prompts (with how long each turn took), the agent's narration between commands, and every tool call.
+- Markdown in narration and prompts: tables drawn as boxes (wrapped to fit the pane), `**bold**`, `` `code` ``, headings and highlighted code fences.
 - Per call: status, duration (live for running calls), `↳` for subagent calls, and whether the permission classifier accepted or blocked it.
 - stdout and stderr kept apart, with the harness's "Shell cwd was reset" noise removed.
 - Syntax highlighting for Bash commands, `Read` output (by file extension), diffs and JSON tool input.
 - Background commands (`run_in_background`) stream live, because Claude Code writes their output to a file as they run.
 - The details view adds metadata (times, tool ID, permission, output size) and the raw tool input.
 - Secrets that look like API keys, tokens or passwords are redacted before display.
+
+## Ask Claude
+
+In the details view, press `a`, type a question (or just press Enter for "explain this step and flag anything risky"), and the answer appears under the details, with tables rendered like everywhere else.
+
+This runs your own `claude` CLI in print mode with no tools and no saved session, so it needs `claude` on your `PATH` and does not add a transcript. **It sends the call's command and output to Claude**, with secrets redacted the same way as on screen, and only when you press Enter on the question; the prompt line says so. Set `SKOPOS_CLAUDE` to use a different program.
 
 ## Themes
 
@@ -67,7 +74,7 @@ Skopos uses [Nerd Font](https://www.nerdfonts.com) glyphs by default, so run it 
 
 ## Demo
 
-`examples/demo-session.jsonl` is a synthetic session (a made-up project with a placeholder token), so the GIF and screenshot contain no real data. To re-record them with [VHS](https://github.com/charmbracelet/vhs), after `cargo build --release`:
+`examples/demo-session.jsonl` is a synthetic session (a made-up project with a placeholder token), so the GIF and screenshot contain no real data. The answer in the Ask step of the GIF is canned: `examples/fake-claude.sh` stands in for `claude`. To re-record them with [VHS](https://github.com/charmbracelet/vhs), after `cargo build --release`:
 
 ```sh
 vhs examples/demo.tape

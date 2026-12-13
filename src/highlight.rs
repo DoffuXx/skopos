@@ -36,6 +36,12 @@ impl Highlighter {
         self.syntaxes.find_syntax_by_extension(ext)
     }
 
+    // Fence labels like "rust" or "ts" are names or extensions, depending on the author.
+    pub fn by_token(&self, token: &str) -> Option<&SyntaxReference> {
+        self.by_extension(token)
+            .or_else(|| self.syntaxes.find_syntax_by_token(token))
+    }
+
     // Plain command output stays unhighlighted; only diffs and self-describing text (shebang, <?php, <?xml) qualify.
     pub fn detect(&self, text: &str) -> Option<&SyntaxReference> {
         if text

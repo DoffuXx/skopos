@@ -1,7 +1,9 @@
 use crate::{
+    ask::Ask,
     highlight::Highlighter,
     icons::Icons,
     mask::scrub,
+    md,
     parse::{Call, Kind, Status},
     tail::LiveOutput,
     theme::Theme,
@@ -45,12 +47,22 @@ pub fn row(call: &Call, look: &Look) -> ListItem<'static> {
             Span::styled(format!("  {} ", icons.narration), dim),
             Span::styled(call.summary.clone(), dim),
         ])),
-        Kind::Prompt => ListItem::new(Line::from(vec![
-            Span::styled(format!("{} ", icons.prompt), bold(t.yellow)),
-            Span::styled(format!("{:>7} ", call.elapsed_label()), dim),
-            Span::styled("you", bold(t.yellow)),
-            Span::styled(format!("  {}", call.summary), Style::new().bold()),
-        ])),
+        Kind::Prompt => {
+            let mut spans = vec![
+                Span::styled(format!("{} ", icons.prompt), bold(t.yellow)),
+                Span::styled("you", bold(t.yellow)),
+            ];
+            // A turn still in progress has no duration yet; leaving a blank slot would open a gap.
+            let turn = call.elapsed_label();
+            if !turn.is_empty() {
+                spans.push(Span::styled(format!("  {turn}"), dim));
+            }
+            spans.push(Span::styled(
+                format!("  {}", call.summary),
+                Style::new().bold(),
+            ));
+            ListItem::new(Line::from(spans))
+        }
         Kind::Tool => {
             let (icon, color) = status_style(call.status, look);
             // Background commands return instantly, so a check mark would lie about them.
@@ -66,11 +78,13 @@ pub fn row(call: &Call, look: &Look) -> ListItem<'static> {
             } else {
                 (icon, color)
             };
-            // Fixed-width marker and time keep names aligned; the summary is last because it gets clipped.
+            // Time hugs the icon (left-aligned, fixed width) so names still line up without a gap before it.
+            // The summary is last because it gets clipped.
             let marker = if call.sidechain { "↳" } else { " " };
             ListItem::new(Line::from(vec![
-                Span::styled(format!("{icon} {marker}"), Style::new().fg(color)),
-                Span::styled(format!("{:>7} ", call.elapsed_label()), dim),
+                Span::styled(format!("{icon} "), Style::new().fg(color)),
+                Span::styled(format!("{:<6}", call.elapsed_label()), dim),
+                Span::styled(marker, dim),
                 Span::raw(icons.tool(&call.name)),
                 Span::styled(call.name.clone(), Style::new().add_modifier(Modifier::BOLD)),
                 Span::raw(format!("  {}", call.summary)),
@@ -84,6 +98,7 @@ pub fn detail_text(
     live: Option<LiveOutput>,
     hl: &Highlighter,
     look: &Look,
+    width: usize,
 ) -> Text<'static> {
     let (icons, t) = (&look.icons, &look.theme);
     if call.kind != Kind::Tool {
@@ -102,7 +117,7 @@ pub fn detail_text(
             Line::from(format!("{} claude", icons.narration)).dim()
         };
         let mut lines = vec![header, Line::raw("")];
-        lines.extend(call.output.lines().map(|l| Line::raw(l.to_string())));
+        lines.extend(md::render(&call.output, width, hl, look));
         return Text::from(lines);
     }
     let (icon, color) = status_style(call.status, look);
@@ -179,14 +194,38 @@ pub fn detail_text(
     Text::from(lines)
 }
 
+// The Ask section appended under the details view: the question, then the answer as Markdown.
+pub fn ask_lines(ask: &Ask, width: usize, hl: &Highlighter, look: &Look) -> Vec<Line<'static>> {
+    let (question, body) = match ask {
+        Ask::Pending { question } => (question, vec![Line::from("asking Claude…").dim()]),
+        Ask::Done { question, answer } => (question, md::render(answer, width, hl, look)),
+        Ask::Failed { question, error } => (
+            question,
+            vec![Line::styled(
+                format!("could not ask: {error}"),
+                fg(look.theme.red),
+            )],
+        ),
+    };
+    let mut lines = vec![
+        Line::raw(""),
+        Line::from("── ask claude ──").dim(),
+        Line::styled(format!("› {question}"), bold(look.theme.yellow)),
+        Line::raw(""),
+    ];
+    lines.extend(body);
+    lines
+}
+
 // The Enter view: everything the side pane shows, plus metadata and the raw tool input.
 pub fn view_text(
     call: &Call,
     live: Option<LiveOutput>,
     hl: &Highlighter,
     look: &Look,
+    width: usize,
 ) -> Text<'static> {
-    let body = detail_text(call, live, hl, look);
+    let body = detail_text(call, live, hl, look, width);
     if call.kind != Kind::Tool {
         return body;
     }
@@ -360,7 +399,7 @@ mod tests {
             theme: Theme::default(),
         };
         let hl = Highlighter::new(&look.theme);
-        let text: String = view_text(&calls.list[0], None, &hl, &look)
+        let text: String = view_text(&calls.list[0], None, &hl, &look, 80)
             .lines
             .iter()
             .map(|l| {

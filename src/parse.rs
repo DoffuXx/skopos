@@ -1,4 +1,4 @@
-use crate::mask::scrub;
+use crate::{mask::scrub, md::strip_inline};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
@@ -157,7 +157,13 @@ impl Calls {
         self.list.push(Call {
             kind,
             name: name.to_string(),
-            summary: text.lines().next().unwrap_or("").to_string(),
+            summary: strip_inline(
+                text.lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches('#')
+                    .trim(),
+            ),
             output: text,
             status: Status::Ok,
             sidechain,
@@ -450,6 +456,14 @@ mod tests {
         assert_eq!(c.meta.title.as_deref(), Some("Fix bug"));
         assert_eq!(c.meta.branch.as_deref(), Some("main"));
         assert_eq!(c.meta.model.as_deref(), Some("m-1"));
+    }
+
+    #[test]
+    fn narration_summary_drops_markdown_marks() {
+        let mut c = Calls::default();
+        c.feed(r###"{"type":"assistant","uuid":"a9","message":{"content":[{"type":"text","text":"## **Sitrep:** run `ls`\n\n| a |"}]}}"###);
+        assert_eq!(c.list[0].summary, "Sitrep: run ls");
+        assert!(c.list[0].output.contains("| a |"));
     }
 
     #[test]

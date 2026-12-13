@@ -14,7 +14,8 @@ Set TypingSpeed 0
 
 # Launch off-camera so the shell prompt never appears.
 Hide
-Type "./target/release/skopos examples/demo-session.jsonl"
+# The fake claude script gives a canned answer, so the recording needs no network or login.
+Type "SKOPOS_CLAUDE=examples/fake-claude.sh ./target/release/skopos examples/demo-session.jsonl"
 Enter
 Sleep 1s
 Show
@@ -52,10 +53,21 @@ Sleep 1.8s
 Down
 Sleep 2.2s
 
-# force-push blocked by the permission classifier
+# force-push blocked by the permission classifier; ask Claude about it (canned answer here)
 Down
 Down
-Sleep 2.5s
-
-Down
+Sleep 1.2s
+Enter
 Sleep 1.5s
+Type "a"
+Sleep 400ms
+Type@50ms "why was this blocked?"
+Sleep 600ms
+Enter
+Sleep 3.5s
+Escape
+Sleep 500ms
+
+# a Markdown table in the agent's narration
+Down
+Sleep 3.5s
