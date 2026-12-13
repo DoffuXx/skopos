@@ -5,6 +5,7 @@ use crate::{
     mask::scrub,
     md,
     parse::{Call, Kind, Status},
+    shape::{self, MAX_LINES},
     tail::LiveOutput,
     theme::Theme,
 };
@@ -13,9 +14,6 @@ use ratatui::{
     text::{Line, Span, Text},
     widgets::ListItem,
 };
-
-// Output is capped so one huge result cannot stall rendering.
-const MAX_OUTPUT_LINES: usize = 2000;
 
 pub struct Look {
     pub icons: Icons,
@@ -81,12 +79,24 @@ pub fn row(call: &Call, look: &Look) -> ListItem<'static> {
             // Time hugs the icon (left-aligned, fixed width) so names still line up without a gap before it.
             // The summary is last because it gets clipped.
             let marker = if call.sidechain { "↳" } else { " " };
+            // Edits and writes show their size in the list, so changes can be scanned without opening them.
+            let (added, removed) = call.diff_stats();
+            let (added, removed) = if call.patch.is_empty() {
+                (String::new(), String::new())
+            } else {
+                (format!("  +{added}"), format!(" -{removed}"))
+            };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{icon} "), Style::new().fg(color)),
                 Span::styled(format!("{:<6}", call.elapsed_label()), dim),
                 Span::styled(marker, dim),
                 Span::raw(icons.tool(&call.name)),
-                Span::styled(call.name.clone(), Style::new().add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    call.display_name().to_string(),
+                    Style::new().add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(added, fg(t.green)),
+                Span::styled(removed, fg(t.red)),
                 Span::raw(format!("  {}", call.summary)),
             ]))
         }
@@ -133,7 +143,10 @@ pub fn detail_text(
         Line::from(vec![
             Span::styled(format!("{icon} "), Style::new().fg(color)),
             Span::raw(icons.tool(&call.name)),
-            Span::styled(call.name.clone(), Style::new().add_modifier(Modifier::BOLD)),
+            Span::styled(
+                call.display_name().to_string(),
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
             Span::raw(format!("  {}", call.elapsed_label())).dim(),
             Span::raw(if call.sidechain { "  ↳ subagent" } else { "" }).dim(),
             Span::styled(permission, permission_style),
@@ -156,7 +169,11 @@ pub fn detail_text(
         ]),
         Line::raw(""),
     ];
-    lines.extend(input_lines(call, hl, look));
+    if call.patch.is_empty() {
+        lines.extend(input_lines(call, hl, look));
+    } else {
+        lines.extend(shape::diff_lines(call, hl, look, width));
+    }
     lines.push(Line::raw(""));
     if call.status == Status::Running {
         lines.push(Line::from("running… output arrives when the command exits").dim());
@@ -170,7 +187,7 @@ pub fn detail_text(
             lines.push(Line::from(format!("── live output · {age} ──")).dim());
             // A live log is plain text and shows its newest lines.
             let output = scrub(&live.text);
-            let hidden = output.lines().count().saturating_sub(MAX_OUTPUT_LINES);
+            let hidden = output.lines().count().saturating_sub(MAX_LINES);
             lines.extend(
                 output
                     .lines()
@@ -179,7 +196,7 @@ pub fn detail_text(
             );
         }
         None => {
-            lines.extend(output_lines(call, hl));
+            lines.extend(shape::output_lines(call, hl, look, width));
             if !call.stderr.is_empty() {
                 lines.push(Line::raw(""));
                 lines.push(Line::from("── stderr ──").dim());
@@ -244,7 +261,10 @@ pub fn view_text(
 fn meta_lines(call: &Call, look: &Look) -> Vec<Line<'static>> {
     let t = &look.theme;
     let mut rows: Vec<(&str, String, Style)> = Vec::new();
-    rows.push(("Tool", call.name.clone(), Style::new().bold()));
+    rows.push(("Tool", call.display_name().to_string(), Style::new().bold()));
+    if let Some(server) = call.server() {
+        rows.push(("MCP server", server.to_string(), Style::new()));
+    }
     let (status, color) = match call.status {
         Status::Running => ("running", t.yellow),
         Status::Ok => ("ok", t.green),
@@ -311,8 +331,13 @@ fn count(n: usize, noun: &str) -> String {
 
 fn input_lines(call: &Call, hl: &Highlighter, look: &Look) -> Vec<Line<'static>> {
     let prompt_style = fg(look.theme.aqua);
-    let is_bash = call.name == "Bash";
-    let Some(syntax) = hl.by_extension(if is_bash { "sh" } else { "json" }) else {
+    let is_shell = call.input_lang == "sh";
+    let lang = if call.input_lang.is_empty() {
+        "json"
+    } else {
+        call.input_lang
+    };
+    let Some(syntax) = hl.by_extension(lang) else {
         return call
             .input
             .lines()
@@ -320,7 +345,7 @@ fn input_lines(call: &Call, hl: &Highlighter, look: &Look) -> Vec<Line<'static>>
             .collect();
     };
     let mut lines = hl.lines(&call.input, syntax);
-    if is_bash {
+    if is_shell {
         for (i, line) in lines.iter_mut().enumerate() {
             let prompt = if i == 0 { "$ " } else { "  " };
             line.spans.insert(0, Span::styled(prompt, prompt_style));
@@ -329,65 +354,9 @@ fn input_lines(call: &Call, hl: &Highlighter, look: &Look) -> Vec<Line<'static>>
     lines
 }
 
-fn output_lines(call: &Call, hl: &Highlighter) -> Vec<Line<'static>> {
-    let total = call.output.lines().count();
-    let shown = call
-        .output
-        .lines()
-        .take(MAX_OUTPUT_LINES)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut lines = highlighted_output(call, &shown, hl);
-    if total > MAX_OUTPUT_LINES {
-        lines.push(Line::from(format!("… {} more lines", total - MAX_OUTPUT_LINES)).dim());
-    }
-    lines
-}
-
-fn highlighted_output(call: &Call, text: &str, hl: &Highlighter) -> Vec<Line<'static>> {
-    let plain = || text.lines().map(|l| Line::raw(l.to_string())).collect();
-    if call.name == "Read" {
-        let Some(syntax) = call.ext.as_deref().and_then(|e| hl.by_extension(e)) else {
-            return plain();
-        };
-        // Read prefixes every line with its number; highlight the code alone and keep the numbers dim.
-        let (gutters, code): (Vec<&str>, Vec<&str>) = text.lines().map(split_gutter).unzip();
-        let mut lines = hl.lines(&(code.join("\n") + "\n"), syntax);
-        for (line, gutter) in lines.iter_mut().zip(gutters) {
-            line.spans.insert(0, Span::raw(gutter.to_string()).dim());
-        }
-        return lines;
-    }
-    match hl.detect(text) {
-        Some(syntax) => hl.lines(text, syntax),
-        None => plain(),
-    }
-}
-
-// "  12 code" -> ("  12 ", "code"). Tabs were already turned into spaces by scrub.
-fn split_gutter(line: &str) -> (&str, &str) {
-    let trimmed = line.trim_start();
-    let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
-    if digits > 0 && trimmed[digits..].starts_with(' ') {
-        line.split_at(line.len() - trimmed.len() + digits + 1)
-    } else {
-        ("", line)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn splits_read_gutter() {
-        assert_eq!(
-            split_gutter("  155         return 1;"),
-            ("  155 ", "        return 1;")
-        );
-        assert_eq!(split_gutter("no gutter"), ("", "no gutter"));
-        assert_eq!(split_gutter("2026 was a year"), ("2026 ", "was a year"));
-    }
 
     #[test]
     fn details_view_adds_metadata_and_raw_input() {

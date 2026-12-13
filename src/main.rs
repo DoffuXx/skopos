@@ -4,6 +4,7 @@ mod icons;
 mod mask;
 mod md;
 mod parse;
+mod shape;
 mod tail;
 mod theme;
 mod ui;

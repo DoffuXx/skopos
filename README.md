@@ -41,7 +41,10 @@ In the details view: `j`/`k` scroll a line, `J`/`K` a page, `g`/`G` top and bott
 - Markdown in narration and prompts: tables drawn as boxes (wrapped to fit the pane), `**bold**`, `` `code` ``, headings and highlighted code fences.
 - Per call: status, duration (live for running calls), `↳` for subagent calls, and whether the permission classifier accepted or blocked it.
 - stdout and stderr kept apart, with the harness's "Shell cwd was reset" noise removed.
-- Syntax highlighting for Bash commands, `Read` output (by file extension), diffs and JSON tool input.
+- **Edits as diffs.** `Edit` and `Write` show what changed: line numbers on both sides, +/- markers, syntax colors, and a `+2 -1` badge in the list.
+- **Output drawn by its shape.** JSON is pretty-printed, and an array of objects (a database result) becomes a table with columns in query order. Markdown results from MCP tools get headings, tables and highlighted fences. Image results show their type and size.
+- **Logs you can skim.** Error and warning lines are colored, `passed` goes green, and `path:line:col` and URLs stand out. Paths like `src/errors/x.ts` and counts like `0 errors` are not flagged.
+- Syntax highlighting for Bash commands, SQL queries, `Read` output (by file extension) and diffs.
 - Background commands (`run_in_background`) stream live, because Claude Code writes their output to a file as they run.
 - The details view adds metadata (times, tool ID, permission, output size) and the raw tool input.
 - Secrets that look like API keys, tokens or passwords are redacted before display.
@@ -83,6 +86,8 @@ vhs examples/gruvbox.tape && rm docs/gruvbox.gif
 
 ## Limits
 
+- Error and warning coloring is a keyword heuristic, so an unusual log format may be missed or over-colored.
+- Images are described, not displayed.
 - A foreground command's output reaches the transcript only after it exits, so Skopos cannot show it mid-run. Background commands do stream.
 - It reads Claude Code's internal transcript format, which can change between versions.
 - The bundled syntax grammars have no TypeScript or Vue; those map to JavaScript and HTML.

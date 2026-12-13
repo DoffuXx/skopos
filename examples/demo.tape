@@ -40,10 +40,10 @@ Down
 Down
 Sleep 2.5s
 
-# Edit input as JSON
+# Edit: a numbered diff of the change
 Down
 Down
-Sleep 1.8s
+Sleep 3s
 
 # Bash with a secret redacted in the command
 Down
@@ -52,6 +52,11 @@ Sleep 1.8s
 # git diff, highlighted
 Down
 Sleep 2.2s
+
+# a JSON result from a database tool, drawn as a table
+Down
+Down
+Sleep 3s
 
 # force-push blocked by the permission classifier; ask Claude about it (canned answer here)
 Down

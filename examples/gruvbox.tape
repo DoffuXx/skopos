@@ -24,6 +24,8 @@ Down
 Down
 Down
 Down
+Down
+Down
 Sleep 1.2s
 Screenshot docs/gruvbox.png
 Sleep 300ms

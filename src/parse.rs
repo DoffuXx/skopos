@@ -1,4 +1,7 @@
-use crate::{mask::scrub, md::strip_inline};
+use crate::{
+    mask::{scrub, scrub_code},
+    md::strip_inline,
+};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
@@ -21,6 +24,14 @@ pub enum Kind {
     Tool,
     Narration,
     Prompt,
+}
+
+// One hunk of an Edit or Write: `lines` keep their ' ', '+' or '-' prefix.
+#[derive(Clone, Debug, Default)]
+pub struct Hunk {
+    pub old_start: usize,
+    pub new_start: usize,
+    pub lines: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -54,6 +65,13 @@ pub struct Call {
     pub ext: Option<String>,
     pub stderr: String,
     pub interrupted: bool,
+    // How `input` is highlighted: "sh" for commands, "sql" for a lone query, otherwise JSON.
+    pub input_lang: &'static str,
+    // Edit and Write results carry what changed; the one-line result text says nothing useful.
+    pub patch: Vec<Hunk>,
+    pub file_path: Option<String>,
+    // Image results (screenshots) arrive as base64; only a label is kept, never the data.
+    pub images: Vec<String>,
     pub decision: Option<Decision>,
     // Prompt rows carry how long the turn they started took.
     turn_ms: Option<i64>,
@@ -181,9 +199,18 @@ impl Calls {
         }
         let name = item["name"].as_str().unwrap_or("?").to_string();
         let input = &item["input"];
-        let input_text = match input["command"].as_str() {
-            Some(cmd) => cmd.to_string(),
-            None => serde_json::to_string_pretty(input).unwrap_or_default(),
+        let sql = input
+            .as_object()
+            .filter(|o| o.len() == 1)
+            .and_then(|o| o.get("query").or_else(|| o.get("sql")))
+            .and_then(Value::as_str);
+        let (input_text, input_lang) = match (input["command"].as_str(), sql) {
+            (Some(cmd), _) => (cmd.to_string(), "sh"),
+            (None, Some(query)) => (query.to_string(), "sql"),
+            (None, None) => (
+                serde_json::to_string_pretty(input).unwrap_or_default(),
+                "json",
+            ),
         };
         let summary = [
             "command",
@@ -192,6 +219,9 @@ impl Calls {
             "path",
             "url",
             "description",
+            "query",
+            "sql",
+            "function",
         ]
         .iter()
         .find_map(|k| input[*k].as_str())
@@ -209,8 +239,10 @@ impl Calls {
             name,
             summary: scrub(&summary),
             input: scrub(&input_text),
+            input_lang,
             sidechain,
             ext: ext_of(input),
+            file_path: input["file_path"].as_str().map(scrub),
             start: at,
             ..Call::default()
         });
@@ -237,9 +269,11 @@ impl Calls {
         if single {
             let result = &v["toolUseResult"];
             call.interrupted = result["interrupted"].as_bool().unwrap_or(false);
+            call.patch = hunks(result);
             call.stderr = clean_stderr(result["stderr"].as_str().unwrap_or(""));
         }
         call.decision = decision(v);
+        call.images = images(&item["content"]);
     }
 }
 
@@ -262,6 +296,21 @@ impl Call {
         fmt_ms((end - start).num_milliseconds())
     }
 
+    // MCP tools arrive as mcp__server__tool; the list only needs the tool, the details name the server.
+    pub fn display_name(&self) -> &str {
+        match self.name.strip_prefix("mcp__") {
+            Some(rest) => rest.split_once("__").map_or(rest, |(_, tool)| tool),
+            None => &self.name,
+        }
+    }
+
+    pub fn server(&self) -> Option<&str> {
+        self.name
+            .strip_prefix("mcp__")?
+            .split_once("__")
+            .map(|(server, _)| server)
+    }
+
     pub fn started_label(&self) -> String {
         clock(self.start)
     }
@@ -270,8 +319,84 @@ impl Call {
         clock(self.end)
     }
 
+    pub fn diff_stats(&self) -> (usize, usize) {
+        let count = |prefix| {
+            self.patch
+                .iter()
+                .flat_map(|h| &h.lines)
+                .filter(|l| l.starts_with(prefix))
+                .count()
+        };
+        (count('+'), count('-'))
+    }
+
     pub fn blocked(&self) -> bool {
         self.decision.as_ref().is_some_and(|d| !d.accepted)
+    }
+}
+
+fn hunks(result: &Value) -> Vec<Hunk> {
+    if let Some(patch) = result["structuredPatch"]
+        .as_array()
+        .filter(|p| !p.is_empty())
+    {
+        return patch
+            .iter()
+            .map(|h| Hunk {
+                old_start: h["oldStart"].as_u64().unwrap_or(1) as usize,
+                new_start: h["newStart"].as_u64().unwrap_or(1) as usize,
+                lines: h["lines"]
+                    .as_array()
+                    .map(|ls| {
+                        ls.iter()
+                            .filter_map(Value::as_str)
+                            .map(scrub_code)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+            .collect();
+    }
+    // A newly created file has no patch, only its content; show it as one all-added hunk.
+    if result["type"].as_str() == Some("create")
+        && let Some(content) = result["content"].as_str()
+    {
+        return vec![Hunk {
+            old_start: 0,
+            new_start: 1,
+            lines: content
+                .lines()
+                .map(|l| format!("+{}", scrub_code(l)))
+                .collect(),
+        }];
+    }
+    Vec::new()
+}
+
+fn images(content: &Value) -> Vec<String> {
+    let Some(parts) = content.as_array() else {
+        return Vec::new();
+    };
+    parts
+        .iter()
+        .filter(|p| p["type"].as_str() == Some("image"))
+        .map(|p| {
+            let media = p["source"]["media_type"].as_str().unwrap_or("image");
+            // Base64 carries 3 bytes in 4 characters.
+            let bytes = p["source"]["data"].as_str().map_or(0, |d| {
+                let padding = d.chars().rev().take_while(|c| *c == '=').count();
+                (d.len() / 4 * 3).saturating_sub(padding)
+            });
+            format!("{media} · {}", human_bytes(bytes))
+        })
+        .collect()
+}
+
+fn human_bytes(n: usize) -> String {
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{:.0} KB", n as f64 / 1024.0),
+        _ => format!("{:.1} MB", n as f64 / 1_048_576.0),
     }
 }
 
@@ -464,6 +589,17 @@ mod tests {
         c.feed(r###"{"type":"assistant","uuid":"a9","message":{"content":[{"type":"text","text":"## **Sitrep:** run `ls`\n\n| a |"}]}}"###);
         assert_eq!(c.list[0].summary, "Sitrep: run ls");
         assert!(c.list[0].output.contains("| a |"));
+    }
+
+    #[test]
+    fn mcp_tools_get_short_names_and_query_summaries() {
+        let mut c = Calls::default();
+        c.feed(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"q1","name":"mcp__laravel-boost__database-query","input":{"query":"select 1"}}]}}"#);
+        let call = &c.list[0];
+        assert_eq!(call.display_name(), "database-query");
+        assert_eq!(call.server(), Some("laravel-boost"));
+        assert_eq!(call.summary, "select 1");
+        assert_eq!(call.input_lang, "sql");
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub struct Icons {
     pub narration: &'static str,
     pub branch: &'static str,
     pub model: &'static str,
+    pub image: &'static str,
     nerd: bool,
 }
 
@@ -27,6 +28,7 @@ impl Icons {
             narration: "\u{f0e5}",
             branch: "\u{e725} ",
             model: "\u{f2db} ",
+            image: "\u{f03e}",
             nerd: true,
         }
     }
@@ -44,6 +46,7 @@ impl Icons {
             narration: "·",
             branch: "",
             model: "",
+            image: "▣",
             nerd: false,
         }
     }
@@ -62,6 +65,7 @@ impl Icons {
             "Task" | "Agent" => "\u{f085} ",
             "Skill" => "\u{f0d0} ",
             "TodoWrite" => "\u{f046} ",
+            n if n.starts_with("mcp__") => "\u{f1e6} ",
             _ => "\u{f0ad} ",
         }
     }

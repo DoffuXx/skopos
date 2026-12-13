@@ -76,8 +76,8 @@ fn split_cells(line: &str) -> Vec<String> {
     cells.iter().map(|c| strip_inline(c.trim())).collect()
 }
 
-#[derive(Clone, Copy)]
-enum Align {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Align {
     Left,
     Right,
     Center,
@@ -94,9 +94,19 @@ fn align_of(cell: &str) -> Align {
 fn table(rows: &[&str], width: usize, look: &Look) -> Vec<Line<'static>> {
     let header = split_cells(rows[0]);
     let aligns: Vec<Align> = split_cells(rows[1]).iter().map(|c| align_of(c)).collect();
-    let mut grid: Vec<Vec<String>> = std::iter::once(header)
+    let grid: Vec<Vec<String>> = std::iter::once(header)
         .chain(rows[2..].iter().map(|r| split_cells(r)))
         .collect();
+    grid_table(grid, &aligns, width, look)
+}
+
+// A header row plus body rows drawn as a box, shrunk and wrapped to fit `width`.
+pub fn grid_table(
+    mut grid: Vec<Vec<String>>,
+    aligns: &[Align],
+    width: usize,
+    look: &Look,
+) -> Vec<Line<'static>> {
     let columns = grid.iter().map(Vec::len).max().unwrap_or(0);
     for row in &mut grid {
         row.resize(columns, String::new());
