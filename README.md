@@ -25,6 +25,7 @@ cargo run --release -- file.jsonl  # follow a specific transcript
 
 - Per call: status, duration (live for running calls), `↳` for subagent calls.
 - Background commands (`run_in_background`) stream live, because Claude Code writes their output to a file as they run.
+- Syntax highlighting: Bash commands, `Read` output (by file extension), diffs, and JSON tool input. Use a release build; the highlighter is slow in debug.
 - Secrets that look like API keys, tokens or passwords are redacted before display.
 
 ## Limits

@@ -20,6 +20,8 @@ pub struct Call {
     pub sidechain: bool,
     // Set for run_in_background commands: Claude Code streams their output to this file.
     pub live_path: Option<PathBuf>,
+    // File extension of the call's target path (for Read), used to pick a highlighter.
+    pub ext: Option<String>,
     start: Option<DateTime<Utc>>,
     end: Option<DateTime<Utc>>,
 }
@@ -97,6 +99,7 @@ impl Calls {
             status: Status::Running,
             sidechain,
             live_path: None,
+            ext: ext_of(input),
             start: at,
             end: None,
         });
@@ -140,6 +143,18 @@ impl Call {
             format!("{}m{:02}s", ms / 60_000, ms % 60_000 / 1000)
         }
     }
+}
+
+fn ext_of(input: &Value) -> Option<String> {
+    let path = input["file_path"]
+        .as_str()
+        .or_else(|| input["path"].as_str())?;
+    Some(
+        std::path::Path::new(path)
+            .extension()?
+            .to_str()?
+            .to_string(),
+    )
 }
 
 // Background results say "Output is being written to: <path>.output".
