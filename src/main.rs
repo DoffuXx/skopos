@@ -5,6 +5,7 @@ mod mask;
 mod md;
 mod parse;
 mod picker;
+mod pipeline;
 mod rows;
 mod shape;
 mod tail;

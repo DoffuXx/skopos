@@ -69,6 +69,9 @@ Use a release build: the syntax highlighter is slow in debug.
 - **Edits as diffs.** `Edit` and `Write` show what changed: line numbers on both sides, +/- markers, syntax colors, and a `+2 -1` badge in the list.
 - **Output drawn by its shape.** JSON is pretty-printed, and an array of objects (a database result) becomes a table with columns in query order. Markdown results from MCP tools get headings, tables and highlighted fences. Image results show their type and size.
 - **Logs you can skim.** Error and warning lines are colored, `passed` goes green, and `path:line:col` and URLs stand out. Paths like `src/errors/x.ts` and counts like `0 errors` are not flagged.
+- **Pipelines you can read.** A command with `|`, `&&`, `||` or `;` is shown one stage per line in the details view, with the pipe stages indented under the command they feed. Short one-liners stay as they are, and the raw input below still shows the command as sent.
+- **Column output as tables.** `ps aux`, `docker ps`, `kubectl get` and anything else that is a header over aligned columns is drawn as a table, with numbers right-aligned and empty cells (a container with no ports) kept in place.
+- **CI logs, cleaned up.** GitHub Actions output (`gh run view --log`) loses its timestamps; each step gets a header, `##[group]` blocks are indented, and `##[error]` / `##[warning]` lines are marked `✗` and `⚠`, so `e` jumps straight to the failure. Color escape codes are stripped from all output.
 - **Long lines wrap** with a dim `↪` on each continuation row, so a wrapped line never reads as a new one.
 - **Long logs keep both ends.** Past 2,000 lines you get the first 400, a `… N lines hidden …` marker, and the rest from the end, because a build's verdict is at the bottom. A `Read` keeps the start of the file.
 - Syntax highlighting for Bash commands, SQL queries, `Read` output (by file extension, with right-aligned line numbers) and diffs.
@@ -112,7 +115,7 @@ Skopos uses [Nerd Font](https://www.nerdfonts.com) glyphs by default, so run it 
 
 ## Demo
 
-`examples/demo-session.jsonl` is a synthetic session (a made-up project with a placeholder token), and `examples/home` holds a few made-up chats for the picker, so the GIF and screenshot contain no real data (the tape sets `HOME` to that folder). The answer in the Ask step of the GIF is canned: `examples/fake-claude.sh` stands in for `claude`. To re-record them with [VHS](https://github.com/charmbracelet/vhs), after `cargo build --release`:
+`examples/demo-session.jsonl` is a synthetic session (a made-up project with a placeholder token), and `examples/home` holds a few made-up chats for the picker, so the GIF and screenshot contain no real data (the tape sets `HOME` to that folder). The answer in the Ask step of the GIF is canned: `examples/fake-claude.sh` stands in for `claude`. `examples/pipelines.jsonl` is a second synthetic session with a pipeline, `ps`, `docker ps` and a CI log: `cargo run --release -- examples/pipelines.jsonl`. To re-record the GIFs with [VHS](https://github.com/charmbracelet/vhs), after `cargo build --release`:
 
 ```sh
 vhs examples/demo.tape
@@ -122,6 +125,8 @@ vhs examples/gruvbox.tape && rm docs/gruvbox.gif
 ## Limits
 
 - Error and warning coloring is a keyword heuristic, so an unusual log format may be missed or over-colored.
+- Command splitting handles one-line commands only; heredocs, multi-line scripts and anything with unbalanced quotes are left as written.
+- A table is drawn only when every line fits the header's columns, so a ragged or wrapped listing stays plain text. CI cleanup recognizes GitHub Actions logs only.
 - Search covers the details view only, and a match split across a wrapped line break is not found.
 - Images are described, not displayed.
 - A foreground command's output reaches the transcript only after it exits, so Skopos cannot show it mid-run. Background commands do stream.

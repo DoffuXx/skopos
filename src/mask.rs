@@ -11,7 +11,18 @@ pub fn scrub_code(s: &str) -> String {
     clean(s, "    ")
 }
 
+// Colored tool output (npm, CI logs) carries escape sequences; without this only the ESC byte is dropped
+// and "[31m" is left behind as visible text.
+fn strip_ansi(s: &str) -> std::borrow::Cow<'_, str> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)").unwrap()
+    });
+    re.replace_all(s, "")
+}
+
 fn clean(s: &str, tab: &str) -> String {
+    let s = &*strip_ansi(s);
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(
@@ -38,7 +49,12 @@ mod tests {
     #[test]
     fn redacts_secrets_and_strips_escapes() {
         assert_eq!(scrub("API_TOKEN=abc123 ok"), "API_[REDACTED] ok");
-        assert_eq!(scrub("\x1b[31mred\x1b[0m"), "[31mred[0m");
+        // The whole sequence goes, not just the ESC byte, so no "[31m" is left on screen.
+        assert_eq!(scrub("\x1b[31mred\x1b[0m"), "red");
+        assert_eq!(
+            scrub("\x1b[1;32mok\x1b[39;49m \x1b]8;;http://x\x07link\x1b]8;;\x07"),
+            "ok link"
+        );
         assert!(scrub("key sk-abcdefghijklmnopqrstuvwxyz").contains("[REDACTED]"));
     }
 
