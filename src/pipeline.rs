@@ -877,9 +877,9 @@ mod tests {
 
     #[test]
     fn ps_style_output_keeps_the_command_in_one_column_and_numbers_right() {
-        let out = "USER PID %CPU COMMAND\nroot 1 0.0 /sbin/init splash\nali 42 12.5 node server.js --port 80\n";
+        let out = "USER PID %CPU COMMAND\nroot 1 0.0 /sbin/init splash\ndev 42 12.5 node server.js --port 80\n";
         let t = column_table(out, 200, 12).unwrap();
-        assert_eq!(t.grid[2], ["ali", "42", "12.5", "node server.js --port 80"]);
+        assert_eq!(t.grid[2], ["dev", "42", "12.5", "node server.js --port 80"]);
         assert_eq!(t.right, [false, true, true, false]);
     }
 

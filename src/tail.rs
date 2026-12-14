@@ -6,10 +6,16 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+// A big transcript is read in pieces so the screen can draw (and the keys work) while it loads.
+const CHUNK: u64 = 8 * 1024 * 1024;
+
 pub struct Tailer {
     path: PathBuf,
     offset: u64,
+    // The file's size at the last poll.
+    len: u64,
     partial: Vec<u8>,
+    chunk: u64,
 }
 
 impl Tailer {
@@ -17,30 +23,42 @@ impl Tailer {
         Self {
             path,
             offset: 0,
+            len: 0,
             partial: Vec::new(),
+            chunk: CHUNK,
         }
     }
 
-    // Returns only complete lines; a half-written trailing line waits for the next poll.
+    // Returns only complete lines, at most one chunk of the file per call; a half-written trailing line waits for
+    // the next poll.
     pub fn poll(&mut self) -> std::io::Result<Vec<String>> {
         let mut file = File::open(&self.path)?;
-        let len = file.metadata()?.len();
-        if len < self.offset {
+        self.len = file.metadata()?.len();
+        if self.len < self.offset {
             self.offset = 0;
             self.partial.clear();
         }
         file.seek(SeekFrom::Start(self.offset))?;
         let mut buf = Vec::new();
-        file.read_to_end(&mut buf)?;
+        file.take(self.chunk).read_to_end(&mut buf)?;
         self.offset += buf.len() as u64;
         self.partial.extend(buf);
 
+        // One pass over the buffer and one drain at the end: draining per line would shift the rest each time.
         let mut lines = Vec::new();
-        while let Some(i) = self.partial.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.partial.drain(..=i).collect();
-            lines.push(String::from_utf8_lossy(&line[..line.len() - 1]).into_owned());
+        let mut start = 0;
+        while let Some(rel) = self.partial[start..].iter().position(|&b| b == b'\n') {
+            let end = start + rel;
+            lines.push(String::from_utf8_lossy(&self.partial[start..end]).into_owned());
+            start = end + 1;
         }
+        self.partial.drain(..start);
         Ok(lines)
+    }
+
+    // How much of the file has been read, in percent, while there is more to read.
+    pub fn progress(&self) -> Option<u64> {
+        (self.len > self.offset).then(|| self.offset * 100 / self.len.max(1))
     }
 }
 
@@ -182,6 +200,38 @@ fn read_edge(path: &Path, end: bool) -> String {
 mod tests {
     use super::{Tailer, describe, read_tail};
     use std::{fs::OpenOptions, io::Write};
+
+    #[test]
+    fn a_big_file_is_read_in_chunks_and_every_line_arrives_once_whole() {
+        let path =
+            std::env::temp_dir().join(format!("ai-watch-chunks-{}.jsonl", std::process::id()));
+        let text: String = (0..50).map(|i| format!("line number {i}\n")).collect();
+        std::fs::write(&path, format!("{text}half")).unwrap();
+        let mut tailer = Tailer::new(path.clone());
+        tailer.chunk = 64;
+        let mut seen = Vec::new();
+        let mut polls = 0;
+        loop {
+            seen.extend(tailer.poll().unwrap());
+            polls += 1;
+            if tailer.progress().is_none() {
+                break;
+            }
+            assert!(polls < 1000);
+        }
+        assert!(polls > 5, "{polls} polls");
+        assert_eq!(seen.len(), 50);
+        assert_eq!(seen[49], "line number 49");
+        // The unfinished last line waits until it is completed.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b" done\n")
+            .unwrap();
+        assert_eq!(tailer.poll().unwrap(), ["half done"]);
+        std::fs::remove_file(path).ok();
+    }
 
     #[test]
     fn read_tail_drops_partial_first_line() {

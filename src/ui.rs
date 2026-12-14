@@ -5,7 +5,7 @@ use crate::{
     icons::Icons,
     mask::scrub,
     md,
-    parse::{Call, Kind, RowInfo, Status},
+    parse::{AgentInfo, Call, Kind, RowInfo, Status},
     pipeline,
     shape::{self, MAX_LINES},
     tail::LiveOutput,
@@ -43,7 +43,13 @@ fn status_style(status: Status, look: &Look) -> (&'static str, Color) {
 
 // One row of the list: the call's own line, indented under its parent if a subagent made it, and a fold marker
 // on a call that started one.
-pub fn row(call: &Call, look: &Look, info: &RowInfo) -> ListItem<'static> {
+pub fn row(
+    call: &Call,
+    look: &Look,
+    info: &RowInfo,
+    note: Option<&str>,
+    width: usize,
+) -> ListItem<'static> {
     let mut line = row_line(call, look);
     if info.depth > 0 {
         let branch = if info.last { "  ╰─" } else { "  ├─" };
@@ -58,12 +64,143 @@ pub fn row(call: &Call, look: &Look, info: &RowInfo) -> ListItem<'static> {
         line.spans.insert(
             at,
             Span::styled(
-                format!("  {arrow} {} {noun}", fold.children),
+                if fold.run {
+                    // The first call stands for the whole run: `Read ×12`.
+                    let total = fold.children + 1;
+                    // How many different targets, but only when some repeat; all different says nothing more.
+                    let targets = if fold.unique > 0 && fold.unique < total {
+                        format!(
+                            " · {} {}",
+                            fold.unique,
+                            target_noun(&call.name, fold.unique)
+                        )
+                    } else {
+                        String::new()
+                    };
+                    format!("  {arrow} ×{total}{targets}")
+                } else {
+                    format!(
+                        "  {arrow} {} {noun}{}",
+                        fold.children,
+                        note.map(|n| format!(" · {n}")).unwrap_or_default()
+                    )
+                },
                 fg(look.theme.aqua),
             ),
         );
     }
-    ListItem::new(line)
+    ListItem::new(clip(line, width))
+}
+
+// Cuts a line to `width` columns and says so with an ellipsis, so a long path reads as shortened, not broken.
+pub fn clip(line: Line<'static>, width: usize) -> Line<'static> {
+    let total: usize = line.spans.iter().map(Span::width).sum();
+    if total <= width || width == 0 {
+        return line;
+    }
+    let room = width - 1;
+    let mut out = Vec::new();
+    let mut used = 0;
+    for span in line.spans {
+        let w = span.width();
+        if used + w <= room {
+            used += w;
+            out.push(span);
+            continue;
+        }
+        let mut text = String::new();
+        for c in span.content.chars() {
+            let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            if used + cw > room {
+                break;
+            }
+            text.push(c);
+            used += cw;
+        }
+        out.push(Span::styled(text, span.style));
+        break;
+    }
+    out.push(Span::styled("…", Style::new().add_modifier(Modifier::DIM)));
+    Line::from(out)
+}
+
+// What a lookup's targets are called: reads and listings touch files, searches patterns, fetches URLs.
+fn target_noun(tool: &str, count: usize) -> &'static str {
+    let (one, many) = match tool {
+        "Grep" | "Glob" => ("pattern", "patterns"),
+        "WebFetch" => ("URL", "URLs"),
+        "WebSearch" => ("query", "queries"),
+        "LS" => ("folder", "folders"),
+        _ => ("file", "files"),
+    };
+    if count == 1 { one } else { many }
+}
+
+// A few words on a call that started a subagent: still working, or what it used. Rows are narrow, so only this.
+pub fn agent_note(info: &AgentInfo, look: &Look) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if info.running {
+        parts.push(format!("{} running", look.icons.background));
+    }
+    if info.usage.tokens.total() > 0 {
+        parts.push(format!(
+            "{} tok",
+            crate::cost::short_count(info.usage.tokens.total())
+        ));
+    }
+    parts.join(" · ")
+}
+
+// The top of a subagent's call: what kind it is, whether it is still working, what it was asked and what it used.
+fn agent_header(info: &AgentInfo, look: &Look, width: usize) -> Vec<Line<'static>> {
+    let (t, icons) = (&look.theme, &look.icons);
+    let kind = if info.kind.is_empty() {
+        "agent".to_string()
+    } else {
+        format!("agent · {}", info.kind)
+    };
+    let state = if info.running {
+        flow::Chip {
+            label: format!("{} running", icons.background),
+            bg: t.yellow,
+        }
+    } else {
+        flow::Chip {
+            label: format!("{} finished", icons.ok),
+            bg: t.green,
+        }
+    };
+    let title = flow::Chip {
+        label: format!("{}{kind}", icons.flow_link),
+        bg: t.aqua,
+    };
+    let mut lines = flow::chips(&[title, state], width, look);
+    if !info.description.is_empty() {
+        lines.push(Line::from(info.description.clone()));
+    }
+    let mut stats = vec![format!(
+        "{} call{}",
+        info.calls,
+        if info.calls == 1 { "" } else { "s" }
+    )];
+    if info.usage.tokens.total() > 0 {
+        stats.push(format!(
+            "{} tokens",
+            crate::cost::short_count(info.usage.tokens.total())
+        ));
+    }
+    lines.push(Line::from(stats.join(" · ")).dim());
+    lines.push(Line::raw(""));
+    lines
+}
+
+// What the agent was asked, from the call's input.
+fn agent_prompt(call: &Call) -> Option<String> {
+    let input: serde_json::Value = serde_json::from_str(&call.raw_input).ok()?;
+    input["prompt"]
+        .as_str()
+        .map(scrub)
+        .filter(|p| !p.is_empty())
 }
 
 fn row_line(call: &Call, look: &Look) -> Line<'static> {
@@ -83,6 +220,12 @@ fn row_line(call: &Call, look: &Look) -> Line<'static> {
             let turn = call.elapsed_label();
             if !turn.is_empty() {
                 spans.push(Span::styled(format!("  {turn}"), dim));
+            }
+            if call.usage.tokens.total() > 0 {
+                spans.push(Span::styled(
+                    format!("  {}", crate::cost::short_count(call.usage.tokens.total())),
+                    fg(t.green),
+                ));
             }
             spans.push(Span::styled(
                 format!("  {}", call.summary),
@@ -115,11 +258,17 @@ fn row_line(call: &Call, look: &Look) -> Line<'static> {
             } else {
                 (format!("  +{added}"), format!(" -{removed}"))
             };
+            // The tool's glyph is the accent color; a call that went wrong tints it like its status mark.
+            let glyph = if call.status == Status::Ok && !call.blocked() && !call.interrupted {
+                crate::style::tone(t, crate::style::Tone::Accent)
+            } else {
+                Style::new().fg(color)
+            };
             Line::from(vec![
                 Span::styled(format!("{icon} "), Style::new().fg(color)),
                 Span::styled(format!("{:<6}", call.elapsed_label()), dim),
                 Span::styled(marker, dim),
-                Span::raw(icons.tool(&call.name)),
+                Span::styled(icons.call(call), glyph),
                 Span::styled(
                     call.display_name().to_string(),
                     Style::new().add_modifier(Modifier::BOLD),
@@ -138,6 +287,7 @@ pub fn detail_text(
     hl: &Highlighter,
     look: &Look,
     width: usize,
+    agent: Option<&AgentInfo>,
 ) -> Text<'static> {
     let (icons, t) = (&look.icons, &look.theme);
     if call.kind != Kind::Tool {
@@ -152,13 +302,8 @@ pub fn detail_text(
             let used = if spent.tokens.total() == 0 {
                 String::new()
             } else {
-                let cost = if spent.cost > 0.0 {
-                    format!(" · ~{}", crate::cost::dollars(spent.cost))
-                } else {
-                    String::new()
-                };
                 format!(
-                    "  {} tokens{cost}",
+                    "  {} tokens",
                     crate::cost::short_count(spent.tokens.total())
                 )
             };
@@ -186,7 +331,10 @@ pub fn detail_text(
     let mut lines = vec![
         Line::from(vec![
             Span::styled(format!("{icon} "), Style::new().fg(color)),
-            Span::raw(icons.tool(&call.name)),
+            Span::styled(
+                icons.call(call),
+                crate::style::tone(t, crate::style::Tone::Accent),
+            ),
             Span::styled(
                 call.display_name().to_string(),
                 Style::new().add_modifier(Modifier::BOLD),
@@ -211,9 +359,17 @@ pub fn detail_text(
                 fg(t.aqua),
             ),
         ]),
-        Line::raw(""),
+        crate::style::rule(t, width),
     ];
-    if call.patch.is_empty() {
+    if let Some(info) = agent {
+        lines.extend(agent_header(info, look, width));
+    }
+    // An agent call shows its prompt as the text it is; the exact input is still in the raw input below it.
+    let prompt = agent.and_then(|_| agent_prompt(call));
+    if let Some(prompt) = prompt {
+        lines.push(Line::from("── prompt ──").dim());
+        lines.extend(md::render(&prompt, width, hl, look));
+    } else if call.patch.is_empty() {
         lines.extend(input_lines(call, hl, look, width));
     } else {
         lines.extend(shape::diff_lines(call, hl, look, width));
@@ -243,6 +399,9 @@ pub fn detail_text(
             );
         }
         None => {
+            if agent.is_some() && !call.output.is_empty() {
+                lines.push(Line::from("── result ──").dim());
+            }
             lines.extend(shape::output_lines(call, hl, look, width));
             if !call.stderr.is_empty() {
                 lines.push(Line::raw(""));
@@ -288,8 +447,9 @@ pub fn view_text(
     hl: &Highlighter,
     look: &Look,
     width: usize,
+    agent: Option<&AgentInfo>,
 ) -> Text<'static> {
-    let body = detail_text(call, live, hl, look, width);
+    let body = detail_text(call, live, hl, look, width, agent);
     if call.kind != Kind::Tool {
         return body;
     }
@@ -297,10 +457,15 @@ pub fn view_text(
     lines.push(Line::raw(""));
     // The first two lines are the header and a blank; the metadata above already says the same.
     lines.extend(body.lines.into_iter().skip(2));
-    if let Some(syntax) = hl.by_extension("json") {
-        lines.push(Line::raw(""));
-        lines.push(Line::from("── raw input ──").dim());
-        lines.extend(hl.lines(&call.raw_input, syntax));
+    lines.push(Line::raw(""));
+    lines.push(Line::from("── raw input ──").dim());
+    match serde_json::from_str(&call.raw_input) {
+        Ok(value) => lines.extend(crate::json::lines(&value, look, width)),
+        Err(_) => {
+            if let Some(syntax) = hl.by_extension("json") {
+                lines.extend(hl.lines(&call.raw_input, syntax));
+            }
+        }
     }
     Text::from(lines)
 }
@@ -308,7 +473,6 @@ pub fn view_text(
 fn meta_lines(call: &Call, look: &Look) -> Vec<Line<'static>> {
     let t = &look.theme;
     let mut rows: Vec<(&str, String, Style)> = Vec::new();
-    rows.push(("Tool", call.display_name().to_string(), Style::new().bold()));
     if let Some(server) = call.server() {
         rows.push(("MCP server", server.to_string(), Style::new()));
     }
@@ -321,7 +485,6 @@ fn meta_lines(call: &Call, look: &Look) -> Vec<Line<'static>> {
     for (label, value) in [
         ("Duration", call.elapsed_label()),
         ("Started", call.started_label()),
-        ("Finished", call.finished_label()),
     ] {
         if !value.is_empty() {
             rows.push((label, value, Style::new()));
@@ -386,6 +549,11 @@ fn input_lines(call: &Call, hl: &Highlighter, look: &Look, width: usize) -> Vec<
     {
         return flow::rail(&pieces, call, hl, look);
     }
+    if matches!(call.input_lang, "" | "json")
+        && let Ok(value) = serde_json::from_str(&call.input)
+    {
+        return crate::json::lines(&value, look, width);
+    }
     let lang = if call.input_lang.is_empty() {
         "json"
     } else {
@@ -423,7 +591,7 @@ mod tests {
             flow: true,
         };
         let hl = Highlighter::new(&look.theme);
-        let text: String = view_text(&calls.list[0], None, &hl, &look, 80)
+        let text: String = view_text(&calls.list[0], None, &hl, &look, 80, None)
             .lines
             .iter()
             .map(|l| {
@@ -443,5 +611,93 @@ mod tests {
         ] {
             assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
         }
+    }
+
+    #[test]
+    fn a_long_line_is_cut_with_an_ellipsis_at_the_width() {
+        let line = Line::from(vec![Span::raw("ab "), Span::raw("cdefghijkl")]);
+        let cut = clip(line.clone(), 8);
+        let text: String = cut.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "ab cdef…");
+        assert_eq!(clip(line, 13).spans.len(), 2);
+    }
+
+    #[test]
+    fn a_run_of_reads_says_how_many_files_when_some_repeat() {
+        let mut calls = crate::parse::Calls::default();
+        for (n, file) in ["a", "b", "a", "b", "a", "b"].iter().enumerate() {
+            calls.feed(&format!(
+                r#"{{"type":"assistant","uuid":"u{n}","message":{{"content":[{{"type":"tool_use","id":"t{n}","name":"Read","input":{{"file_path":"/{file}.rs"}}}}]}}}}"#
+            ));
+            calls.feed(&format!(
+                r#"{{"type":"user","uuid":"r{n}","message":{{"content":[{{"type":"tool_result","tool_use_id":"t{n}","content":"x"}}]}}}}"#
+            ));
+        }
+        let look = Look {
+            icons: Icons::plain(),
+            theme: Theme::default(),
+            flow: true,
+        };
+        let rows = calls.rows(&Default::default());
+        assert_eq!(rows.len(), 1);
+        let info = rows[0];
+        let fold = info.fold.unwrap();
+        assert_eq!((fold.children, fold.unique), (5, 2));
+        let item = format!("{:?}", row(&calls.list[0], &look, &info, None, 80));
+        assert!(item.contains("×6 · 2 files"), "{item}");
+    }
+
+    #[test]
+    fn an_agent_call_shows_its_kind_state_prompt_and_result() {
+        use crate::parse::AgentMeta;
+        let mut calls = crate::parse::Calls::default();
+        calls.feed(r#"{"type":"assistant","uuid":"a","timestamp":"2026-12-12T10:00:00.000Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Scan docs","prompt":"Check the **docs** for stale examples."}}]}}"#);
+        calls.feed(r#"{"type":"user","uuid":"b","toolUseResult":{"agentId":"ag"},"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Found **two** stale examples."}]}}"#);
+        calls.register_agent(
+            "ag",
+            AgentMeta {
+                kind: "general-purpose".into(),
+                description: "Scan docs for stale examples".into(),
+                finished: Some(true),
+                ..Default::default()
+            },
+        );
+        let look = Look {
+            icons: Icons::plain(),
+            theme: Theme::default(),
+            flow: true,
+        };
+        let hl = Highlighter::new(&look.theme);
+        let infos = calls.agent_infos();
+        let text: String = detail_text(&calls.list[0], None, &hl, &look, 80, infos.get(&0))
+            .lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        for expected in [
+            "agent · general-purpose",
+            "✓ finished",
+            "Scan docs for stale examples",
+            "── prompt ──",
+            "Check the docs for stale examples.",
+            "── result ──",
+            "Found two stale examples.",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        // A call that started no agent is unchanged.
+        let plain = detail_text(&calls.list[0], None, &hl, &look, 80, None);
+        assert!(
+            !plain
+                .lines
+                .iter()
+                .any(|l| l.spans.iter().any(|s| s.content.contains("── prompt ──")))
+        );
     }
 }

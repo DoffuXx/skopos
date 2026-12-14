@@ -12,8 +12,11 @@ pub struct Icons {
     pub model: &'static str,
     pub image: &'static str,
     pub warn: &'static str,
-    // Flow view: the arrow that joins two chips, the start node of a pipeline, and the heading icon.
-    pub chip_cap: &'static str,
+    // The prompt cache glyph, with its trailing space.
+    pub cache: &'static str,
+    // Flow view: the rounded ends of a chip, the start node of a pipeline, and the heading icon.
+    pub cap_left: &'static str,
+    pub cap_right: &'static str,
     pub flow_node: &'static str,
     pub flow_link: &'static str,
     nerd: bool,
@@ -35,8 +38,10 @@ impl Icons {
             model: "\u{f2db} ",
             image: "\u{f03e}",
             warn: "\u{f071}",
-            // Powerline glyphs: the solid right arrow is drawn in one chip's color over the next chip's.
-            chip_cap: "\u{e0b0}",
+            cache: "\u{f017} ",
+            // Powerline half-circles, so a chip is a pill and matches the rounded frames.
+            cap_left: "\u{e0b6}",
+            cap_right: "\u{e0b4}",
             flow_node: "\u{f111}",
             flow_link: "\u{f0c1} ",
             nerd: true,
@@ -58,7 +63,9 @@ impl Icons {
             model: "",
             image: "▣",
             warn: "⚠",
-            chip_cap: "▶",
+            cache: "cache ",
+            cap_left: "",
+            cap_right: "",
             flow_node: "●",
             flow_link: "",
             nerd: false,
@@ -98,6 +105,21 @@ impl Icons {
         }
     }
 
+    // The glyph for a call: what it does for a shell command, the kind of file for file tools, the server for MCP.
+    pub fn call(&self, call: &crate::parse::Call) -> &'static str {
+        if !self.nerd {
+            return "";
+        }
+        match call.name.as_str() {
+            "Bash" => self.stage(call.input.lines().next().unwrap_or("")),
+            "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
+                file_glyph(call.file_path.as_deref().unwrap_or(""), &call.name)
+            }
+            name if name.starts_with("mcp__") => server_glyph(call.server().unwrap_or("")),
+            name => self.tool(name),
+        }
+    }
+
     pub fn tool(&self, name: &str) -> &'static str {
         if !self.nerd {
             return "";
@@ -107,7 +129,7 @@ impl Icons {
             "Read" => "\u{f15b} ",
             "Edit" | "MultiEdit" | "NotebookEdit" => "\u{f040} ",
             "Write" => "\u{f0c7} ",
-            "Grep" | "Glob" => "\u{f002} ",
+            "Grep" | "Glob" => "\u{f422} ",
             "WebFetch" | "WebSearch" => "\u{f0ac} ",
             "Task" | "Agent" => "\u{f085} ",
             "Skill" => "\u{f0d0} ",
@@ -115,6 +137,70 @@ impl Icons {
             n if n.starts_with("mcp__") => "\u{f1e6} ",
             _ => "\u{f0ad} ",
         }
+    }
+}
+
+// Only kinds a glyph shows without doubt: code, config, text, image, document, archive. Anything else keeps the
+// tool's own glyph, since a wrong glyph is worse than a generic one.
+fn file_glyph(path: &str, tool: &str) -> &'static str {
+    let ext = path.rsplit_once('.').map_or("", |(_, e)| e).to_lowercase();
+    match ext.as_str() {
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "php" | "py" | "go" | "rb" | "java" | "c"
+        | "cpp" | "h" | "cs" | "swift" | "kt" | "sh" | "sql" | "css" | "scss" | "html" | "vue"
+        | "svelte" => "\u{f1c9} ",
+        "json" | "yaml" | "yml" | "toml" | "ini" | "env" | "lock" | "xml" => "\u{f013} ",
+        "md" | "mdx" | "txt" | "rst" => "\u{f0f6} ",
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" => "\u{f1c5} ",
+        "pdf" => "\u{f1c1} ",
+        "zip" | "tar" | "gz" | "tgz" => "\u{f1c6} ",
+        _ => match tool {
+            "Read" => "\u{f15b} ",
+            "Write" => "\u{f0c7} ",
+            _ => "\u{f040} ",
+        },
+    }
+}
+
+// MCP servers by what they are, matched on the server's name; unknown servers keep the plug.
+fn server_glyph(server: &str) -> &'static str {
+    let s = server.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| s.contains(w));
+    if has(&["github"]) {
+        "\u{f09b} "
+    } else if has(&["slack"]) {
+        "\u{f198} "
+    } else if has(&["gmail", "mail"]) {
+        "\u{f0e0} "
+    } else if has(&["calendar"]) {
+        "\u{f073} "
+    } else if has(&["drive", "google"]) {
+        "\u{f1a0} "
+    } else if has(&["chrome", "browser", "devtools", "playwright", "puppeteer"]) {
+        "\u{f268} "
+    } else if has(&[
+        "database", "postgres", "mysql", "mongo", "sqlite", "sql", "db",
+    ]) {
+        "\u{f1c0} "
+    } else if has(&["figma", "design", "mermaid"]) {
+        "\u{f1fc} "
+    } else if has(&[
+        "jira",
+        "atlassian",
+        "linear",
+        "clickup",
+        "asana",
+        "monday",
+        "trello",
+    ]) {
+        "\u{f0ae} "
+    } else if has(&["notion", "obsidian", "docs", "confluence"]) {
+        "\u{f15c} "
+    } else if has(&["context7", "search", "scholar"]) {
+        "\u{f422} "
+    } else if has(&["sentry", "datadog", "flare", "ray", "evidence"]) {
+        "\u{f188} "
+    } else {
+        "\u{f1e6} "
     }
 }
 
@@ -128,6 +214,36 @@ mod tests {
         assert_ne!(nerd.tool("Bash"), nerd.tool("Read"));
         assert_eq!(nerd.tool("SomethingNew"), "\u{f0ad} ");
         assert_eq!(plain.tool("Bash"), "");
+    }
+
+    #[test]
+    fn calls_get_a_glyph_by_server_file_kind_and_command() {
+        let nerd = Icons::nerd();
+        // Built through the parser, the way real calls are.
+        let call = |name: &str, path: &str, command: &str| {
+            let input = serde_json::json!({"file_path": path, "command": command});
+            let mut calls = crate::parse::Calls::default();
+            calls.feed(
+                &serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":name,"input":input}]}})
+                    .to_string(),
+            );
+            calls.list.remove(0)
+        };
+        assert_ne!(
+            nerd.call(&call("mcp__github__list", "", "")),
+            nerd.call(&call("mcp__slack__send", "", ""))
+        );
+        assert_eq!(nerd.call(&call("mcp__unknown__x", "", "")), "\u{f1e6} ");
+        assert_ne!(
+            nerd.call(&call("Edit", "src/a.rs", "")),
+            nerd.call(&call("Edit", "docs/a.png", ""))
+        );
+        assert_eq!(nerd.call(&call("Read", "weird.xyz", "")), "\u{f15b} ");
+        assert_eq!(
+            nerd.call(&call("Bash", "", "grep x f")),
+            nerd.stage("grep x")
+        );
+        assert_eq!(Icons::plain().call(&call("Bash", "", "ls")), "");
     }
 
     #[test]
@@ -153,7 +269,9 @@ mod tests {
             plain.prompt,
             plain.narration,
             plain.warn,
-            plain.chip_cap,
+            plain.cap_left,
+            plain.cap_right,
+            plain.cache,
             plain.flow_node,
             plain.flow_link,
         ];

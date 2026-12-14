@@ -80,6 +80,34 @@ Sleep 500ms
 Down
 Sleep 3.5s
 
+# nested JSON as a tree: guides, short objects folded, long strings wrapped, line breaks marked
+Down
+Sleep 400ms
+Enter
+Sleep 3.5s
+Escape
+Sleep 500ms
+
+# i opens the session stats; : opens the command palette
+Type "i"
+Sleep 3s
+Escape
+Sleep 500ms
+Type ":"
+Sleep 600ms
+Type@80ms "theme"
+Sleep 1.5s
+Escape
+Sleep 500ms
+
+# / filters the list as you type: only the Bash calls stay; esc clears it
+Type "/"
+Type@80ms "bash"
+Sleep 1.8s
+Enter
+Escape
+Sleep 600ms
+
 # --- output UX: jump to the error, search, layout, themes, chats ---
 
 # the failing test run again: e jumps to the next error line, / searches the output

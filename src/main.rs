@@ -1,12 +1,16 @@
 mod agents;
 mod ask;
 mod cost;
+mod export;
 mod flow;
+mod header;
 mod help;
 mod highlight;
 mod icons;
+mod json;
 mod mask;
 mod md;
+mod palette;
 mod parse;
 mod picker;
 mod pipeline;
@@ -14,6 +18,8 @@ mod problems;
 mod rows;
 mod settings;
 mod shape;
+mod stats;
+mod style;
 mod tail;
 mod theme;
 mod ui;
@@ -31,6 +37,7 @@ use crossterm::{
 use help::Help;
 use highlight::Highlighter;
 use icons::Icons;
+use palette::Palette;
 use parse::{Call, Calls, Status};
 use picker::{Outcome, Picker, contains};
 use problems::Problems;
@@ -38,7 +45,7 @@ use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Direction, Layout, Margin, Rect},
     style::{Modifier, Style, Stylize},
-    text::Text,
+    text::{Line, Span, Text},
     widgets::{
         Block, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation,
         ScrollbarState,
@@ -54,7 +61,7 @@ use std::{
 };
 use tail::{LiveOutput, Tailer};
 use theme::Theme;
-use ui::{Look, ask_lines, detail_text, row, view_text};
+use ui::{Look, agent_note, ask_lines, detail_text, row, view_text};
 use unicode_width::UnicodeWidthStr;
 
 const SCROLL_STEP: u16 = 10;
@@ -107,6 +114,15 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
         }
     }
     Ok(Some(options))
+}
+
+// A short name for a chat's tab: its title, or the first prompt.
+fn tab_name(path: &std::path::Path) -> String {
+    let label = tail::describe(path).label;
+    match label.char_indices().nth(18) {
+        Some((cut, _)) => format!("{}…", &label[..cut]),
+        None => label,
+    }
 }
 
 fn main() -> color_eyre::Result<()> {
@@ -177,6 +193,17 @@ enum Jump {
 
 struct App {
     path: PathBuf,
+    // Open chats as (file, short name); the one being shown is `path`. Switching reloads that chat from its file.
+    tabs: Vec<(PathBuf, String)>,
+    // Where the tab strip was last drawn, for clicks: its row and each tab's column range.
+    tab_row: u16,
+    tab_cells: Vec<(u16, u16)>,
+    // How many calls there were when the list last followed the newest, to count what arrived while paused.
+    followed_len: usize,
+    // Where each chat was left (the selected call), so coming back to its tab lands there.
+    left_at: HashMap<PathBuf, String>,
+    // The call to select once it has been read back in after a tab switch.
+    resume: Option<String>,
     tailer: Tailer,
     calls: Calls,
     state: ListState,
@@ -194,6 +221,8 @@ struct App {
     view_cache: Cache,
     // Some while the user is typing a search in the details view; `query` is the committed one.
     search_input: Option<String>,
+    // The list filter being typed; the applied one lives in `calls.filter`.
+    filter_input: Option<String>,
     query: String,
     jump: Option<Jump>,
     // The row the last jump landed on, so n/N step from there instead of from the scroll position.
@@ -212,6 +241,9 @@ struct App {
     // The list of failed, blocked and interrupted calls (`!`).
     problems: Option<Problems>,
     help: Option<Help>,
+    palette: Option<Palette>,
+    // Frames drawn, for the spinner.
+    tick: usize,
     // Subagent logs beside the session file, and the calls whose fold state the user flipped.
     agents: AgentFiles,
     toggled: HashSet<String>,
@@ -234,6 +266,7 @@ struct App {
 impl App {
     fn new(path: PathBuf, settings: &Settings, look: Look, theme_index: Option<usize>) -> Self {
         let (tx, rx) = mpsc::channel();
+        let tabs = vec![(path.clone(), tab_name(&path))];
         Self {
             agents: AgentFiles::new(&path),
             tailer: Tailer::new(path.clone()),
@@ -250,6 +283,7 @@ impl App {
             view_scroll: 0,
             view_cache: None,
             search_input: None,
+            filter_input: None,
             query: String::new(),
             jump: None,
             hit_row: None,
@@ -262,6 +296,14 @@ impl App {
             picker: None,
             problems: None,
             help: None,
+            palette: None,
+            tabs,
+            tab_row: 0,
+            tab_cells: Vec::new(),
+            followed_len: 0,
+            left_at: HashMap::new(),
+            resume: None,
+            tick: 0,
             toggled: HashSet::new(),
             list_offset: 0,
             mouse: false,
@@ -286,7 +328,7 @@ impl App {
                 }
             }
             let update = self.agents.poll();
-            for (id, meta) in update.new_agents {
+            for (id, meta) in update.agents {
                 self.calls.register_agent(&id, meta);
             }
             for line in update.lines {
@@ -295,13 +337,33 @@ impl App {
             while let Ok((index, result)) = self.rx.try_recv() {
                 self.on_reply(index, result);
             }
+            // Back on a tab: wait for the call it was left on to be read in, then stay there.
+            if let Some(id) = &self.resume {
+                if let Some(index) = self.calls.list.iter().position(|c| c.id == *id) {
+                    self.go_to(index);
+                    self.resume = None;
+                } else if self.tailer.progress().is_none() {
+                    self.resume = None;
+                    self.follow = true;
+                }
+            }
             if self.follow
+                && self.resume.is_none()
                 && let Some(last) = self.calls.rows(&self.toggled).last()
             {
                 self.state.select(Some(last.index));
             }
+            if self.follow {
+                self.followed_len = self.calls.list.len();
+            }
             terminal.draw(|frame| self.render(frame))?;
-            if event::poll(Duration::from_millis(250))? {
+            // While the file is still being read there is no waiting: the next chunk is due.
+            let wait = if self.tailer.progress().is_some() {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(250)
+            };
+            if event::poll(wait)? {
                 match event::read()? {
                     // Press only; release events would double every keystroke.
                     Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key),
@@ -319,14 +381,36 @@ impl App {
             let paint = Style::new().bg(bg.color()).fg(theme.fg.color());
             frame.render_widget(Block::new().style(paint), frame.area());
         }
-        let [main, footer] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
+        let strip = u16::from(self.tabs.len() > 1);
+        let [tab_strip, main, footer] = Layout::vertical([
+            Constraint::Length(strip),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+        if strip > 0 {
+            let names: Vec<&str> = self.tabs.iter().map(|(_, n)| n.as_str()).collect();
+            let at = self.tabs.iter().position(|(p, _)| *p == self.path);
+            let (line, cells) = header::tabs(&names, at, &self.look, tab_strip.x);
+            frame.render_widget(line, tab_strip);
+            self.tab_row = tab_strip.y;
+            self.tab_cells = cells;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let corner = header::corner(&self.calls, &self.look, self.tick);
         if self.view_open {
-            self.render_view(frame, main);
+            self.render_view(frame, main, corner);
         } else {
-            self.render_panes(frame, main);
+            self.render_panes(frame, main, corner);
         }
         self.render_footer(frame, footer);
+        if self.picker.is_some()
+            || self.problems.is_some()
+            || self.help.is_some()
+            || self.palette.is_some()
+        {
+            style::backdrop(frame);
+        }
         if let Some(picker) = self.picker.as_mut() {
             picker.draw(frame, frame.area(), &self.look);
         }
@@ -336,15 +420,25 @@ impl App {
         if let Some(help) = self.help.as_mut() {
             help.draw(frame, frame.area(), &self.look);
         }
+        if let Some(palette) = &self.palette {
+            palette.draw(frame, frame.area(), &self.look);
+        }
     }
 
-    fn framed(&self, title: String) -> Block<'static> {
-        Block::bordered()
-            .border_style(Style::new().fg(self.look.theme.dim.color()))
-            .title(title.bold())
+    // A pane frame; the corner (cost, model, live call) is left out when the title and it would not both fit.
+    fn framed(
+        &self,
+        title: String,
+        focused: bool,
+        corner: Option<Line<'static>>,
+        width: u16,
+    ) -> Block<'static> {
+        let room = usize::from(width).saturating_sub(title.width() + 6);
+        let corner = corner.filter(|c| c.width() <= room);
+        style::panel(&self.look.theme, title, focused, corner)
     }
 
-    fn render_panes(&mut self, frame: &mut Frame, main: Rect) {
+    fn render_panes(&mut self, frame: &mut Frame, main: Rect, corner: Option<Line<'static>>) {
         let direction = if self.stacked {
             Direction::Vertical
         } else {
@@ -364,7 +458,6 @@ impl App {
         )
         .areas(main);
         let (left, right) = if self.swapped { (b, a) } else { (a, b) };
-
         let rows = self.calls.rows(&self.toggled);
         // A selected call that got folded away (its subagent finished) moves to the call that owns it.
         if let Some(selected) = self.state.selected()
@@ -372,10 +465,30 @@ impl App {
             && let Some(parent) = self.calls.parent_of(selected)
         {
             self.state.select(Some(parent));
+        } else if let Some(first) = rows.first()
+            && self
+                .state
+                .selected()
+                .is_some_and(|s| !rows.iter().any(|r| r.index == s))
+        {
+            // A filter hid the selected call.
+            self.state.select(Some(first.index));
         }
+        let agents = self.calls.agent_infos();
+        // The frame takes two columns and the padding two more.
+        let list_width = usize::from(left.width.saturating_sub(4));
         let items: Vec<ListItem> = rows
             .iter()
-            .map(|r| row(&self.calls.list[r.index], &self.look, r))
+            .map(|r| {
+                let note = agents.get(&r.index).map(|a| agent_note(a, &self.look));
+                row(
+                    &self.calls.list[r.index],
+                    &self.look,
+                    r,
+                    note.as_deref(),
+                    list_width,
+                )
+            })
             .collect();
         let problems = problems::count(&self.calls.list);
         let flagged = if problems > 0 {
@@ -383,15 +496,29 @@ impl App {
         } else {
             String::new()
         };
+        let filtered = if self.calls.filter.is_empty() {
+            String::new()
+        } else {
+            format!(" · /{}", self.calls.filter)
+        };
         let title = format!(
-            " {}{flagged} ",
+            " {}{flagged}{filtered} ",
             self.calls.meta.title.as_deref().unwrap_or("commands")
         );
-        let list = List::new(items).block(self.framed(title)).highlight_style(
-            Style::new()
-                .bg(self.look.theme.selection.color())
-                .add_modifier(Modifier::BOLD),
-        );
+        // The info sits on the top-right pane (the right one side by side, the upper one stacked), or on the other
+        // pane when that one is too narrow for it.
+        let wants_list = self.stacked != self.swapped;
+        let fits_list = corner
+            .as_ref()
+            .is_some_and(|c| c.width() + title.width() + 6 <= usize::from(left.width));
+        let (list_corner, output_corner) = if wants_list && fits_list {
+            (corner, None)
+        } else {
+            (None, corner)
+        };
+        let list = List::new(items)
+            .block(self.framed(title, true, list_corner, left.width))
+            .highlight_style(style::selected(&self.look.theme));
         // The display position of the selection; `self.state` holds the call index, which is not the same
         // once subagent calls are nested or folded.
         let at = self
@@ -403,6 +530,28 @@ impl App {
             .with_selected(at);
         frame.render_stateful_widget(list, left, &mut shown);
         self.list_offset = shown.offset();
+        if rows.is_empty() {
+            let message = if self.calls.filter.is_empty() {
+                "waiting for calls…".to_string()
+            } else {
+                format!("no call matches /{}", self.calls.filter)
+            };
+            let inner = self
+                .framed(String::new(), true, None, left.width)
+                .inner(left);
+            frame.render_widget(Paragraph::new(message).style(style::muted()), inner);
+        }
+        if let Some(at) = at {
+            let inner = self
+                .framed(String::new(), true, None, left.width)
+                .inner(left);
+            style::round_selection(
+                frame,
+                &self.look,
+                inner,
+                at.saturating_sub(self.list_offset),
+            );
+        }
         self.list_area = left;
         self.output_area = right;
         scrollbar(
@@ -426,15 +575,26 @@ impl App {
         let is_live = live.is_some();
         let detail = match call {
             Some(call) => {
-                // Running and live calls change every frame, so only finished ones are cached.
-                let cacheable = live.is_none() && call.status != Status::Running;
+                let agent = selected.and_then(|i| agents.get(&i));
+                // Running and live calls change every frame, so only finished ones are cached. So does a
+                // subagent that is still working.
+                let cacheable = live.is_none()
+                    && call.status != Status::Running
+                    && !agent.is_some_and(|a| a.running);
                 let key = (selected.unwrap_or(0), call.output.len(), right.width);
-                let width = usize::from(right.width.saturating_sub(2));
+                let width = usize::from(right.width.saturating_sub(4));
                 cached(&mut self.cache, key, cacheable, || {
-                    rows::wrap(detail_text(call, live, &self.hl, &self.look, width), width)
+                    rows::wrap(
+                        detail_text(call, live, &self.hl, &self.look, width, agent),
+                        width,
+                    )
                 })
             }
-            None => Text::from("no calls yet").dim(),
+            None => Text::from(vec![
+                Line::raw(""),
+                Line::from("Waiting for Claude Code…").dim(),
+                Line::from("New calls appear here as they happen.").dim(),
+            ]),
         };
         let max_scroll = overflow(&detail, right);
         self.scroll = if is_live && self.pin {
@@ -445,7 +605,7 @@ impl App {
         let total = detail.lines.len();
         frame.render_widget(
             Paragraph::new(detail)
-                .block(self.framed(" skopos · output ".into()))
+                .block(self.framed(" output ".into(), false, output_corner, right.width))
                 .scroll((self.scroll, 0)),
             right,
         );
@@ -459,7 +619,7 @@ impl App {
         );
     }
 
-    fn render_view(&mut self, frame: &mut Frame, area: Rect) {
+    fn render_view(&mut self, frame: &mut Frame, area: Rect, corner: Option<Line<'static>>) {
         let Some(index) = self.state.selected() else {
             self.view_open = false;
             return;
@@ -473,31 +633,37 @@ impl App {
             ..area
         };
         let live = live_output(call);
-        let cacheable = live.is_none() && call.status != Status::Running;
+        let agents = self.calls.agent_infos();
+        let agent = agents.get(&index);
+        let cacheable =
+            live.is_none() && call.status != Status::Running && !agent.is_some_and(|a| a.running);
         let key = (index, call.output.len(), area.width);
-        let width = usize::from(area.width.saturating_sub(2));
+        let width = usize::from(area.width.saturating_sub(4));
         let mut text = cached(&mut self.view_cache, key, cacheable, || {
-            rows::wrap(view_text(call, live, &self.hl, &self.look, width), width)
+            rows::wrap(
+                view_text(call, live, &self.hl, &self.look, width, agent),
+                width,
+            )
         });
         // The answer is not cached: it changes when a reply lands, and it is short.
         if let Some(ask) = self.asks.get(&index) {
             let answer = Text::from(ask_lines(ask, width, &self.hl, &self.look));
             text.lines.extend(rows::wrap(answer, width).lines);
         }
-        let title = format!(
-            " {}{} · details ",
-            self.look.icons.tool(&call.name),
-            call.name
-        );
+        let title = format!(" {}{} · details ", self.look.icons.call(call), call.name);
         if let Some(jump) = self.jump.take() {
             self.jump_to(&text, jump);
         }
-        rows::mark(&mut text, &self.query);
+        rows::mark(
+            &mut text,
+            &self.query,
+            style::search_match(&self.look.theme),
+        );
         self.view_scroll = self.view_scroll.min(overflow(&text, area));
         let total = text.lines.len();
         frame.render_widget(
             Paragraph::new(text)
-                .block(self.framed(title))
+                .block(self.framed(title, true, corner, area.width))
                 .scroll((self.view_scroll, 0)),
             area,
         );
@@ -547,7 +713,14 @@ impl App {
     fn render_footer(&self, frame: &mut Frame, footer: Rect) {
         if let Some(search) = &self.search_input {
             let line = format!("search › {search}▏  enter find · esc cancel");
-            let style = Style::new().fg(self.look.theme.yellow.color());
+            let style = style::tone(&self.look.theme, style::Tone::Key);
+            frame.render_widget(Paragraph::new(line).style(style), footer);
+            return;
+        }
+        if let Some(filter) = &self.filter_input {
+            let line =
+                format!("filter › {filter}▏  enter keep · esc clear · out:word searches output");
+            let style = style::tone(&self.look.theme, style::Tone::Key);
             frame.render_widget(Paragraph::new(line).style(style), footer);
             return;
         }
@@ -556,7 +729,7 @@ impl App {
             let line = format!(
                 "ask Claude (sends this call's command and output) › {input}▏  enter send · esc cancel"
             );
-            let style = Style::new().fg(self.look.theme.yellow.color());
+            let style = style::tone(&self.look.theme, style::Tone::Key);
             frame.render_widget(Paragraph::new(line).style(style), footer);
             return;
         }
@@ -571,16 +744,43 @@ impl App {
         ])
         .areas(footer);
         if let Some((message, _)) = toast {
-            let style = Style::new().fg(self.look.theme.yellow.color());
-            frame.render_widget(Paragraph::new(message.clone()).style(style), left_area);
-        } else {
+            // The message is a pill on the right, so the key hints stay where they are.
+            let pill = Line::from(vec![
+                Span::styled(
+                    format!(" {message} "),
+                    Style::new()
+                        .bg(self.look.theme.yellow.color())
+                        .fg(style::ink(self.look.theme.yellow))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+            ])
+            .right_aligned();
             let hints = fit_words(
                 &self.hints(),
-                usize::from(left_area.width).saturating_sub(1),
+                usize::from(footer.width).saturating_sub(message.width() + 8),
             );
-            frame.render_widget(Paragraph::new(hints).dim(), left_area);
+            frame.render_widget(
+                Paragraph::new(style::hints(&self.look.theme, &hints)),
+                left_area,
+            );
+            frame.render_widget(Paragraph::new(pill), footer);
+            return;
+        } else {
+            let mut hints = self.hints();
+            if let Some(percent) = self.tailer.progress() {
+                hints.insert(0, format!("⟳ loading {percent}%"));
+            }
+            let hints = fit_words(&hints, usize::from(left_area.width).saturating_sub(4));
+            frame.render_widget(
+                Paragraph::new(style::hints(&self.look.theme, &hints)),
+                left_area,
+            );
         }
-        frame.render_widget(Paragraph::new(right).dim().right_aligned(), right_area);
+        frame.render_widget(
+            Paragraph::new(right).style(style::muted()).right_aligned(),
+            right_area,
+        );
     }
 
     // The keys worth showing right now, most important first; the footer drops whole items from the end when
@@ -610,19 +810,31 @@ impl App {
             );
             hints
         } else {
-            let follow = if self.follow { "follow" } else { "paused" };
+            let arrived = self.calls.list.len().saturating_sub(self.followed_len);
+            let follow = if self.follow {
+                "follow".to_string()
+            } else if arrived > 0 {
+                format!("paused · {arrived} new")
+            } else {
+                "paused".to_string()
+            };
             let mut hints: Vec<String> = [
                 "? help",
                 "j/k move",
                 "enter details",
+                "/ filter",
                 "! problems",
                 "p chats",
                 "q quit",
             ]
             .map(String::from)
             .into();
+            // With several chats open, say how to close one.
+            if self.tabs.len() > 1 {
+                hints.insert(hints.len() - 1, "w close tab".to_string());
+            }
             hints.push(format!("{} rows", self.calls.list.len()));
-            hints.push(follow.to_string());
+            hints.push(follow);
             hints
         }
     }
@@ -640,23 +852,10 @@ impl App {
                 cost::short_count(t.output),
                 cost::short_count(t.cache_read)
             ));
-            if usage.cost > 0.0 {
-                let more = if usage.unpriced { "+" } else { "" };
-                parts.push(format!("~{}{more}", cost::dollars(usage.cost)));
-            }
         }
-        let problems = problems::count(&self.calls.list);
-        if problems > 0 {
-            parts.push(format!("{} {problems}", icons.warn));
-        }
+        // The failed-call count lives in the list title and the chat's file name in its tab, so neither repeats here.
         if let Some(branch) = &meta.branch {
             parts.push(format!("{}{branch}", icons.branch));
-        }
-        if let Some(model) = &meta.model {
-            parts.push(format!("{}{model}", icons.model));
-        }
-        if let Some(name) = self.path.file_name() {
-            parts.push(name.to_string_lossy().into_owned());
         }
         let mut shown = String::new();
         for part in parts {
@@ -680,10 +879,14 @@ impl App {
             if help.key(key) {
                 self.help = None;
             }
+        } else if self.palette.is_some() {
+            self.on_palette_key(key);
         } else if self.picker.is_some() {
             self.on_picker_key(key);
         } else if self.problems.is_some() {
             self.on_problems_key(key);
+        } else if !self.view_open && self.filter_input.is_some() {
+            self.on_filter_key(key.code);
         } else if self.view_open && self.input.is_some() {
             self.on_input_key(key.code);
         } else if self.view_open && self.search_input.is_some() {
@@ -692,6 +895,20 @@ impl App {
             self.on_view_key(key.code);
         } else {
             self.on_list_key(key.code);
+        }
+    }
+
+    fn on_palette_key(&mut self, key: KeyEvent) {
+        let Some(palette) = self.palette.as_mut() else {
+            return;
+        };
+        match palette.key(key) {
+            palette::Outcome::Stay => {}
+            palette::Outcome::Close => self.palette = None,
+            palette::Outcome::Run(c) => {
+                self.palette = None;
+                self.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            }
         }
     }
 
@@ -754,16 +971,35 @@ impl App {
         }
     }
 
+    // The prompt whose turn used the most tokens; leaves follow so the view stays there.
+    fn go_to_heaviest(&mut self) {
+        let Some(&index) = self.calls.heaviest_turns(1).first() else {
+            self.toast = Some(("no turn with tokens yet".to_string(), Instant::now()));
+            return;
+        };
+        self.follow = false;
+        self.state.select(Some(index));
+    }
+
     // Keys that mean the same in the list and in the details view: chat chooser, chat stepping, theme.
     fn on_global_key(&mut self, code: KeyCode) -> bool {
         match code {
             KeyCode::Char('p') => self.picker = Some(Picker::open(&self.path)),
             KeyCode::Char('?') => self.help = Some(Help::new()),
+            KeyCode::Char(':') => self.palette = Some(Palette::default()),
+            KeyCode::Char('Y') => self.copy_turn(),
+            KeyCode::Char('i') => {
+                self.help = Some(Help::with("session", stats::lines(&self.calls, &self.look)))
+            }
+            KeyCode::Char('u') => self.go_to_heaviest(),
             KeyCode::Char('!') => {
                 self.problems = Some(Problems::open(&self.calls.list, self.state.selected()))
             }
             KeyCode::Tab => self.step_session(1),
             KeyCode::BackTab => self.step_session(-1),
+            KeyCode::Char('L') => self.step_tab(1),
+            KeyCode::Char('H') => self.step_tab(-1),
+            KeyCode::Char('w') => self.close_tab(),
             KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Char('v') => self.toggle_flow(),
             KeyCode::Char('m') => self.toggle_mouse(),
@@ -777,7 +1013,7 @@ impl App {
             Some(Outcome::Close) => self.picker = None,
             Some(Outcome::Open(path)) => {
                 self.picker = None;
-                self.switch_to(path);
+                self.open_chat(path, true);
             }
             _ => {}
         }
@@ -815,11 +1051,8 @@ impl App {
         let Some(selected) = self.state.selected() else {
             return;
         };
-        let target = if self.calls.list[selected].agent.is_some() {
-            self.calls.parent_of(selected)
-        } else {
-            Some(selected)
-        };
+        // Inside a subagent or a run the fold is the parent's; anywhere else it is the call's own.
+        let target = self.calls.parent_of(selected).or(Some(selected));
         let Some(target) = target else {
             return;
         };
@@ -869,10 +1102,70 @@ impl App {
     }
 
     // Starts over on another transcript; the layout and theme stay as they are.
+    // Shows a chat: in a new tab, or in place of the current one (stepping through the chats).
+    fn open_chat(&mut self, path: PathBuf, new_tab: bool) {
+        if !self.tabs.iter().any(|(p, _)| *p == path) {
+            let entry = (path.clone(), tab_name(&path));
+            match self.tabs.iter().position(|(p, _)| *p == self.path) {
+                Some(here) if !new_tab => self.tabs[here] = entry,
+                _ => self.tabs.push(entry),
+            }
+        }
+        self.switch_to(path);
+    }
+
+    // Steps to the next (+1) or previous (-1) open tab, wrapping around.
+    fn step_tab(&mut self, delta: isize) {
+        let count = self.tabs.len() as isize;
+        let here = self
+            .tabs
+            .iter()
+            .position(|(p, _)| *p == self.path)
+            .unwrap_or(0) as isize;
+        let path = self.tabs[(here + delta).rem_euclid(count) as usize]
+            .0
+            .clone();
+        self.switch_to(path);
+    }
+
+    // Closes the shown tab and moves to its neighbour; the last tab stays.
+    fn close_tab(&mut self) {
+        let here = self
+            .tabs
+            .iter()
+            .position(|(p, _)| *p == self.path)
+            .unwrap_or(0);
+        self.close_tab_at(here);
+    }
+
+    // Closes tab `at`; if it is the one shown, the neighbour takes its place. The last tab stays.
+    fn close_tab_at(&mut self, at: usize) {
+        if self.tabs.len() < 2 || at >= self.tabs.len() {
+            return;
+        }
+        let closing_shown = self.tabs[at].0 == self.path;
+        let closed = self.tabs.remove(at).0;
+        self.left_at.remove(&closed);
+        if closing_shown {
+            let path = self.tabs[at.min(self.tabs.len() - 1)].0.clone();
+            self.switch_to(path);
+        }
+    }
+
     fn switch_to(&mut self, path: PathBuf) {
         if path == self.path {
             return;
         }
+        if let Some(id) = self
+            .state
+            .selected()
+            .and_then(|i| self.calls.list.get(i))
+            .map(|c| c.id.clone())
+            .filter(|_| !self.follow)
+        {
+            self.left_at.insert(self.path.clone(), id);
+        }
+        self.resume = self.left_at.get(&path).cloned();
         self.tailer = Tailer::new(path.clone());
         self.agents = AgentFiles::new(&path);
         self.toggled.clear();
@@ -893,7 +1186,9 @@ impl App {
         self.query.clear();
         self.hit_row = None;
         self.hit_label.clear();
-        self.follow = true;
+        // A tab with a remembered place is not followed until that call has been read in.
+        self.follow = self.resume.is_none();
+        self.followed_len = 0;
     }
 
     // Steps through the chats newest to oldest: +1 is the next older one, -1 the next newer one.
@@ -906,7 +1201,7 @@ impl App {
             Some(session) => {
                 let summary = tail::describe(&session.path);
                 let (project, label) = (summary.project, summary.label);
-                self.switch_to(session.path.clone());
+                self.open_chat(session.path.clone(), false);
                 format!("chat {}/{} · {project} · {label}", target + 1, all.len())
             }
             None if target < 0 => "already on the newest chat".to_string(),
@@ -963,11 +1258,41 @@ impl App {
             _ => 0,
         };
         let click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        // A middle click on a tab closes it.
+        if mouse.kind == MouseEventKind::Down(MouseButton::Middle)
+            && row == self.tab_row
+            && self.tabs.len() > 1
+        {
+            if let Some(at) = self
+                .tab_cells
+                .iter()
+                .position(|&(a, b)| col >= a && col < b)
+            {
+                self.close_tab_at(at);
+            }
+            return;
+        }
+        if self.palette.is_some() {
+            if click {
+                self.palette = None;
+            }
+            return;
+        }
         if let Some(help) = self.help.as_mut() {
             if wheel != 0 {
                 help.scroll_by(WHEEL_ROWS * wheel as i16);
             } else if click && !help.contains(col, row) {
                 self.help = None;
+            }
+            return;
+        }
+        if click && row == self.tab_row && self.tabs.len() > 1 {
+            let hit = self
+                .tab_cells
+                .iter()
+                .position(|&(a, b)| col >= a && col < b);
+            if let Some(path) = hit.and_then(|i| self.tabs.get(i)).map(|(p, _)| p.clone()) {
+                self.switch_to(path);
             }
             return;
         }
@@ -1067,6 +1392,30 @@ impl App {
         self.save_settings();
     }
 
+    // Typing narrows the list as you go; enter keeps the filter, esc clears it.
+    fn on_filter_key(&mut self, code: KeyCode) {
+        let Some(input) = self.filter_input.as_mut() else {
+            return;
+        };
+        match code {
+            KeyCode::Esc => {
+                self.filter_input = None;
+                self.calls.filter.clear();
+            }
+            KeyCode::Enter => self.filter_input = None,
+            KeyCode::Backspace => {
+                input.pop();
+                self.calls.filter = input.clone();
+            }
+            KeyCode::Char(c) => {
+                input.push(c);
+                self.calls.filter = input.clone();
+            }
+            _ => {}
+        }
+        self.follow = false;
+    }
+
     fn on_search_key(&mut self, code: KeyCode) {
         let Some(input) = self.search_input.as_mut() else {
             return;
@@ -1099,6 +1448,19 @@ impl App {
             text.push('\n');
             text.push_str(&call.stderr);
         }
+        self.copy_text(&text);
+    }
+
+    // The whole turn the selected call belongs to, as a Markdown log.
+    fn copy_turn(&mut self) {
+        let Some(index) = self.state.selected() else {
+            return;
+        };
+        let log = export::turn(&self.calls.list, index);
+        self.copy_text(&log);
+    }
+
+    fn copy_text(&mut self, text: &str) {
         let message = if text.is_empty() {
             "nothing to copy".to_string()
         } else {
@@ -1115,7 +1477,7 @@ impl App {
             if cut < text.len() {
                 format!("copied the first {lines} lines (output too large for the clipboard)")
             } else {
-                format!("copied {lines} lines")
+                format!("copied {lines} line{}", if lines == 1 { "" } else { "s" })
             }
         };
         self.toast = Some((message, Instant::now()));
@@ -1158,7 +1520,9 @@ impl App {
             return;
         }
         match code {
+            KeyCode::Esc if !self.calls.filter.is_empty() => self.calls.filter.clear(),
             KeyCode::Esc | KeyCode::Char('q') => self.running = false,
+            KeyCode::Char('/') => self.filter_input = Some(self.calls.filter.clone()),
             KeyCode::Char('j') | KeyCode::Down => self.select_relative(1),
             KeyCode::Char('k') | KeyCode::Up => self.select_relative(-1),
             KeyCode::Char('g') => {

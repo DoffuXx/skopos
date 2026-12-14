@@ -2,6 +2,42 @@
 
 All notable changes to Skopos are listed here. The format follows [Keep a Changelog](https://keepachangelog.com), and the project uses [semantic versioning](https://semver.org) (pre-1.0, so a minor version may change behavior).
 
+## [Unreleased]
+
+## [0.4.0] - 2026-12-14
+
+### Fixed
+- **Polish.** A row that does not fit now ends in `…` instead of being cut mid-word, an empty list or output pane says what it is waiting for (and the chat picker says when there are no chats), the toast ("copied 12 lines") is a pill on the right so the key hints stay visible, the selected narration row is no longer dimmed, and "copied 1 line" is singular.
+- **Popups sat on the wrong background.** They cleared their area to the terminal's own color while the rest of the screen used the theme's, which left an off-color rectangle with square corners showing past the rounded border. Popups now fill with the theme's background, and the screen behind them is dimmed so the popup is the one thing in focus.
+- **The key list was clipped on the right,** and the session stats repeated their title as a heading and colored model names like keys. The problems popup was 24 rows tall for a single problem; popups are now sized to what they hold.
+- **Big transcripts no longer freeze the start.** A 240 MB session (15,000 lines) showed nothing for over 100 seconds because every line was cut out of the buffer separately, which moved the rest of the file each time, and the whole file was read before the first frame. Lines are now split in one pass and the file is read in 8 MB pieces: the first frame appears in about a quarter of a second, the footer shows `⟳ loading 42%`, the keys work while it loads, and the whole file is in after about 3 seconds.
+
+### Removed
+- **Prices.** Skopos shows no dollar figure any more. Tokens are counted exactly, but a price is a guess: the estimate was off by 5-15% and by 2-3x on resumed sessions, and Claude Code's own total is not in every transcript. The frame, the session stats and the per-turn and per-agent figures show tokens only.
+
+### Added
+- **Search what a call printed.** In the list filter, a word written `out:word` matches the call's output and stderr instead of its tool and summary (`out:timeout bash` finds the shell calls that printed "timeout"). The answer is kept between frames, so it stays fast on a 240 MB session.
+- **`paused · 3 new`.** While follow is off the footer counts the calls that arrived, and `G` jumps to them.
+- **Tabs remember their place.** Coming back to a tab selects the call you left it on, once it has been read back in.
+- **Runs fold.** Three or more finished lookups in a row (`Read`, `Grep`, `Glob`, `LS`, `WebFetch`, `WebSearch`) fold into the first, shown as `Read ▸ ×12 · 6 files` (the count of different targets appears only when some repeat); `l` opens it into a tree and `h` folds it again, from any call inside it. A failed, blocked, interrupted or running call breaks a run so it always stays visible, shell commands, edits, MCP calls and subagents are never grouped, and a filter shows every match on its own.
+- **Glyphs that say something.** MCP calls get a glyph by server (GitHub, Slack, mail, calendar, Drive, browser, database, design, tracker, docs, search, monitoring; unknown servers keep the plug), file tools by kind of file (code, config, text, image, PDF, archive), and shell commands by what they run (`git`, `docker`, `grep`...). A call that failed tints its glyph.
+- **List filter (`/`).** Type words to narrow the list as you type; each must match a call's tool, summary or state (`failed`, `blocked`, `running`). `enter` keeps the filter, `esc` clears it; the title shows it.
+- **Turn export (`Y`).** Copies the whole turn the selected call belongs to (prompt, calls, inputs, outputs) as a Markdown log, with long outputs cut to 40 lines.
+- **Less repetition.** The output pane no longer repeats the app name, the footer no longer repeats the failed-call count or the file name, the details view drops its `Tool` and `Finished` rows (the title and `Started` + `Duration` say the same), and a cold prompt cache is dim instead of red.
+- **Design tokens.** One `style` module now defines the spacing, rounded frames, text roles (heading, key, muted, selected, JSON syntax) and popup shape; the panes, tab strip, header, footer hints, chat picker, problems list, palette, help and stats all draw from it, so they look alike and a theme change reaches everything. Text no longer touches the frame: every pane and popup has a column of padding, and a thin rule separates a call's header from its body.
+- **One theme everywhere.** Search hits and step chips took their colors from the terminal or from fixed values, so they could clash with the theme. They now come from the active theme, with the text on a filled color derived from that color.
+- **Readable JSON.** JSON results and tool inputs draw as a tree: a guide (`│`) per nesting level, short objects and arrays folded onto one line, long strings wrapped under their key, a string's own line breaks shown as lines (`↵`), commas kept, and very large arrays cut with a count. Arrays of objects are still shown as tables.
+- **Session info on the frame.** There is no header row: the top-right pane's border carries the running call (a spinner and its elapsed time), the model, and the prompt cache only while it is about to expire (when the transcript has shown its lifetime). On a narrow pane it moves to the other one. The pane in use has an accent border and the other is quiet. This saves a screen row and drops the app-name badge.
+- **Tabs.** A chat chosen in the picker opens in a new tab; the strip appears once two are open. `L` and `H` step through them, `w` closes one, a click switches. A tab reloads its chat when you return to it, so the selection is not kept. `Tab` and `Shift+Tab` still step through all chats in the current tab.
+- **Tokens per turn.** Each prompt row shows how many tokens its turn used; `u` jumps to the heaviest one.
+- **Session stats (`i`).** Tokens by kind, tokens per model and the five heaviest turns.
+- **Command palette (`:`).** Type a few words to find any action by name and run it.
+- **Subagent details.** A call that started a subagent shows its tokens and `⟳ running` on its row, and its details open with the agent's kind, state, description, call count and token count, followed by the prompt it was given and the result it handed back as readable Markdown.
+- **Running agents attach sooner.** A background agent is placed under its parent as soon as it starts, by best guess, instead of at the end of the list until its result arrives. A running agent stays open and a finished one folds.
+
+### Changed
+- Per-agent token figures come from the usage on the agent's own lines, and the agent's meta file is re-read until it says it has finished.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
@@ -39,13 +75,11 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 - Long lines wrap with a `↪` marker on each continuation row.
 - Long logs keep both the start and the end instead of only the start, so the error at the bottom of a build log is no longer cut off.
 
-### Fixed
-- Line numbers in `Read` output are right-aligned. Claude Code does not pad them, so code used to shift right at line 10.
-
-## [0.1.0] - 2026-12-13
 
 ### Added
 - First release: a terminal viewer that follows a Claude Code session live, with commands on the left and their output on the right, a details view, syntax highlighting for commands, file reads and diffs, output drawn by its shape (JSON tables, Markdown, colored logs), themes, Nerd Font icons and an "Ask Claude" key. Secrets that look like API keys are redacted before display.
 
+[Unreleased]: https://github.com/DoffuXx/skopos/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/DoffuXx/skopos/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/DoffuXx/skopos/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/DoffuXx/skopos/releases/tag/v0.2.0

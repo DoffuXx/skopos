@@ -1,16 +1,17 @@
 use crate::{
     parse::{Call, Kind, Status},
-    picker::{centered, contains},
+    picker::contains,
     shape,
+    style::{self, Tone, centered},
     ui::Look,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
-    widgets::{Block, Clear, List, ListItem, ListState},
+    widgets::{List, ListItem, ListState},
 };
 
 const PAGE: usize = 10;
@@ -172,19 +173,22 @@ impl Problems {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, look: &Look) {
         let (t, icons) = (&look.theme, &look.icons);
-        let popup = centered(area, 120, 24);
+        // Sized to what it lists, so one problem does not sit in a mostly empty box.
+        let popup = centered(area, 120, (self.items.len() as u16 + 4).clamp(6, 24));
         self.popup = popup;
-        frame.render_widget(Clear, popup);
-        let block = Block::bordered()
-            .border_style(Style::new().fg(t.red.color()))
-            .title(format!(" problems · {} ", self.items.len()))
-            .title_bottom(" ↑/↓ move · enter go to the call · esc close ");
+        style::clear(frame, t, popup);
+        let block = style::popup(
+            t,
+            format!(" problems · {} ", self.items.len()),
+            Tone::Error,
+            "↑/↓ move · enter go to the call · esc close",
+        );
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
         if self.items.is_empty() {
             frame.render_widget(
                 ratatui::widgets::Paragraph::new("no failed, blocked or interrupted calls")
-                    .style(Style::new().fg(t.green.color())),
+                    .style(style::tone(t, Tone::Ok)),
                 inner,
             );
             return;
@@ -208,7 +212,7 @@ impl Problems {
                 if room > 8 && !p.detail.is_empty() {
                     spans.push(Span::styled(
                         format!("  {}", shape::truncate_cell_to(&p.detail, room)),
-                        Style::new().add_modifier(Modifier::DIM),
+                        style::muted(),
                     ));
                 }
                 ListItem::new(Line::from(spans))
@@ -216,13 +220,15 @@ impl Problems {
             .collect();
         self.selected = self.selected.min(rows.len() - 1);
         self.state.select(Some(self.selected));
-        let list = List::new(rows).highlight_style(
-            Style::new()
-                .bg(t.selection.color())
-                .add_modifier(Modifier::BOLD),
-        );
+        let list = List::new(rows).highlight_style(style::selected(t));
         self.list_area = inner;
         frame.render_stateful_widget(list, inner, &mut self.state);
+        style::round_selection(
+            frame,
+            look,
+            inner,
+            self.selected.saturating_sub(self.state.offset()),
+        );
     }
 }
 

@@ -1,11 +1,13 @@
-use crate::{picker::centered, ui::Look};
+use crate::{
+    style::{self, Tone, centered},
+    ui::Look,
+};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::Paragraph,
 };
 
 const SECTIONS: &[(&str, &[(&str, &str)])] = &[
@@ -17,7 +19,11 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("J / K   PgDn / PgUp", "scroll the output pane"),
             ("g / G", "first row / follow the newest"),
             ("f", "toggle follow"),
-            ("h / l", "collapse / expand a subagent's calls"),
+            ("/", "filter by tool, summary or state; out:word = output"),
+            (
+                "h / l",
+                "fold / unfold a subagent or a run of lookups (×12)",
+            ),
             ("e / E", "next / previous failed or blocked call"),
             ("!", "list every failed, blocked or interrupted call"),
             ("[ ]   s   o", "resize the panes, swap them, stack them"),
@@ -39,7 +45,15 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Anywhere",
         &[
             ("y", "copy the output to the clipboard"),
-            ("p", "pick a chat"),
+            ("Y", "copy the whole turn as a Markdown log"),
+            (":", "command palette: find any action by name"),
+            ("i", "session stats: tokens per model, heaviest turns"),
+            ("u", "jump to the turn that used the most tokens"),
+            ("p", "pick a chat; it opens in a new tab"),
+            (
+                "L / H   w",
+                "next / previous tab, close the tab (middle click too)",
+            ),
             ("tab / shift+tab", "next older / newer chat"),
             ("t", "cycle the themes"),
             ("v", "switch the flow view (pipelines, CI) on or off"),
@@ -63,6 +77,8 @@ const KEY_WIDTH: usize = 22;
 pub struct Help {
     scroll: u16,
     popup: Rect,
+    // A popup with its own title and lines (the session stats) instead of the key list.
+    custom: Option<(String, Vec<Line<'static>>)>,
 }
 
 impl Help {
@@ -70,13 +86,21 @@ impl Help {
         Self {
             scroll: 0,
             popup: Rect::default(),
+            custom: None,
+        }
+    }
+
+    pub fn with(title: &str, lines: Vec<Line<'static>>) -> Self {
+        Self {
+            custom: Some((title.to_string(), lines)),
+            ..Self::new()
         }
     }
 
     // True when the help should close.
     pub fn key(&mut self, key: KeyEvent) -> bool {
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q' | '?') | KeyCode::Enter => return true,
+            KeyCode::Esc | KeyCode::Char('q' | '?' | 'i') | KeyCode::Enter => return true,
             KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
             KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_add(10),
@@ -98,31 +122,27 @@ impl Help {
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, look: &Look) {
         let t = &look.theme;
         let mut lines: Vec<Line> = Vec::new();
-        for (title, keys) in SECTIONS {
+        let mut title = " keys ".to_string();
+        if let Some((name, body)) = &self.custom {
+            lines = body.clone();
+            title = format!(" {name} ");
+        }
+        for (title, keys) in SECTIONS.iter().filter(|_| self.custom.is_none()) {
             if !lines.is_empty() {
                 lines.push(Line::raw(""));
             }
-            lines.push(Line::styled(
-                title.to_string(),
-                Style::new().fg(t.aqua.color()).add_modifier(Modifier::BOLD),
-            ));
+            lines.push(Line::styled(title.to_string(), style::heading(t)));
             for (key, what) in *keys {
                 lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("  {key:<KEY_WIDTH$}"),
-                        Style::new().fg(t.yellow.color()),
-                    ),
+                    Span::styled(format!("  {key:<KEY_WIDTH$}"), style::tone(t, Tone::Key)),
                     Span::raw(what.to_string()),
                 ]));
             }
         }
         let popup = centered(area, 84, lines.len() as u16 + 2);
         self.popup = popup;
-        frame.render_widget(Clear, popup);
-        let block = Block::bordered()
-            .border_style(Style::new().fg(t.aqua.color()))
-            .title(" keys ")
-            .title_bottom(" j/k scroll · esc close ");
+        style::clear(frame, t, popup);
+        let block = style::popup(t, title, Tone::Accent, "j/k scroll · esc close");
         let inner = block.inner(popup);
         // Scrolling stops when the last line is in view.
         let max = (lines.len() as u16).saturating_sub(inner.height);

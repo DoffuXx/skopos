@@ -148,7 +148,7 @@ pub fn grid_table(
         .fg(look.theme.yellow.color())
         .add_modifier(Modifier::BOLD);
 
-    let mut out = vec![border("┌", "┬", "┐")];
+    let mut out = vec![border("╭", "┬", "╮")];
     for (r, row) in wrapped.iter().enumerate() {
         let height = row.iter().map(Vec::len).max().unwrap_or(1);
         for k in 0..height {
@@ -169,7 +169,7 @@ pub fn grid_table(
             out.push(border("├", "┼", "┤"));
         }
     }
-    out.push(border("└", "┴", "┘"));
+    out.push(border("╰", "┴", "╯"));
     out
 }
 
@@ -315,11 +315,11 @@ mod tests {
     #[test]
     fn draws_an_aligned_table() {
         let lines = render_text("| Name | Qty |\n|------|----:|\n| a | 1 |\n| bb | 22 |", 80);
-        assert_eq!(lines[0], "┌──────┬─────┐");
+        assert_eq!(lines[0], "╭──────┬─────╮");
         assert_eq!(lines[1], "│ Name │ Qty │");
         assert_eq!(lines[3], "│ a    │   1 │");
         assert_eq!(lines[4], "│ bb   │  22 │");
-        assert_eq!(lines.last().unwrap(), "└──────┴─────┘");
+        assert_eq!(lines.last().unwrap(), "╰──────┴─────╯");
     }
 
     #[test]
