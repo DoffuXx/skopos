@@ -12,9 +12,8 @@ pub struct Icons {
     pub model: &'static str,
     pub image: &'static str,
     pub warn: &'static str,
-    // Header strip: cost, context window and prompt cache; each carries its trailing space.
+    // Header strip: cost and prompt cache; each carries its trailing space.
     pub cost: &'static str,
-    pub context: &'static str,
     pub cache: &'static str,
     // Flow view: the arrow that joins two chips, the start node of a pipeline, and the heading icon.
     pub chip_cap: &'static str,
@@ -40,7 +39,6 @@ impl Icons {
             image: "\u{f03e}",
             warn: "\u{f071}",
             cost: "\u{f155} ",
-            context: "\u{f1c0} ",
             cache: "\u{f017} ",
             // Powerline glyphs: the solid right arrow is drawn in one chip's color over the next chip's.
             chip_cap: "\u{e0b0}",
@@ -66,7 +64,6 @@ impl Icons {
             image: "▣",
             warn: "⚠",
             cost: "",
-            context: "ctx ",
             cache: "cache ",
             chip_cap: "▶",
             flow_node: "●",

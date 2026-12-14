@@ -97,14 +97,10 @@ pub struct Meta {
     pub model: Option<String>,
     // Everything the session has used so far, subagents included.
     pub usage: Usage,
-    // Claude Code's own running total (subagents included) from its latest `cost-state` line, and what the
-    // main file's estimated cost was at that point.
+    // Claude Code's own running total (subagents included) from its latest `cost-state` line, and how many
+    // tokens the main file had counted at that point.
     pub reported: Option<f64>,
-    pub reported_at: f64,
-    // What the latest main-thread message read: how full the context window is.
-    pub context: u64,
-    // The most one message ever read, which bounds the window from below.
-    pub peak_context: u64,
+    pub reported_at: u64,
     // When the main thread last answered, and how long its prompt cache lives (5 minutes or 1 hour).
     pub last_at: Option<DateTime<Utc>>,
     pub cache_ttl: u64,
@@ -177,7 +173,7 @@ impl Calls {
             Some("system") => self.on_system(&v),
             Some("cost-state") => {
                 self.meta.reported = v["totalCostUSD"].as_f64();
-                self.meta.reported_at = self.main_cost();
+                self.meta.reported_at = self.main_tokens();
             }
             Some("assistant" | "user") => {
                 let first = self.list.len();
@@ -433,10 +429,6 @@ impl Calls {
     }
 
     fn on_main_usage(&mut self, v: &Value, usage: Tokens) {
-        if usage.prompt() > 0 {
-            self.meta.context = usage.prompt();
-            self.meta.peak_context = self.meta.peak_context.max(usage.prompt());
-        }
         if usage.write_1h > 0 {
             self.meta.cache_ttl = 3600;
         } else if usage.cache_write > 0 {
@@ -450,33 +442,27 @@ impl Calls {
         }
     }
 
-    // What the subagents used, estimated.
-    pub fn agents_cost(&self) -> f64 {
-        self.agent_usage.values().map(|u| u.cost).sum()
-    }
-
-    // The prompts whose turns cost the most, dearest first.
-    pub fn costliest_turns(&self, count: usize) -> Vec<usize> {
+    // The prompts whose turns used the most tokens, heaviest first.
+    pub fn heaviest_turns(&self, count: usize) -> Vec<usize> {
         let mut turns: Vec<usize> = (0..self.list.len())
-            .filter(|&i| self.list[i].kind == Kind::Prompt && self.list[i].usage.cost > 0.0)
+            .filter(|&i| self.list[i].kind == Kind::Prompt && self.list[i].usage.tokens.total() > 0)
             .collect();
-        turns.sort_by(|&a, &b| self.list[b].usage.cost.total_cmp(&self.list[a].usage.cost));
+        turns.sort_by_key(|&i| std::cmp::Reverse(self.list[i].usage.tokens.total()));
         turns.truncate(count);
         turns
     }
 
-    // The estimated cost of the main transcript alone: subagent files are read after it, so they are left out.
-    fn main_cost(&self) -> f64 {
-        self.meta.usage.cost - self.agent_usage.values().map(|u| u.cost).sum::<f64>()
+    // Tokens counted from the main transcript alone: subagent files are read after it, so they are left out.
+    fn main_tokens(&self) -> u64 {
+        let agents: u64 = self.agent_usage.values().map(|u| u.tokens.total()).sum();
+        self.meta.usage.tokens.total().saturating_sub(agents)
     }
 
-    // The session's cost: Claude Code's figure plus an estimate for main-file messages after it; exact when none.
+    // The session's cost, only when Claude Code wrote it into the transcript; true when messages came after that
+    // snapshot, so the real figure is higher. Nothing is estimated.
     pub fn cost(&self) -> Option<(f64, bool)> {
-        let Some(reported) = self.meta.reported else {
-            return (self.meta.usage.cost > 0.0).then_some((self.meta.usage.cost, false));
-        };
-        let after = (self.main_cost() - self.meta.reported_at).max(0.0);
-        Some((reported + after, after < 0.005))
+        let reported = self.meta.reported?;
+        Some((reported, self.main_tokens() > self.meta.reported_at))
     }
 
     // Adds what an assistant message used, once per message: its usage is repeated on every content block,
@@ -513,21 +499,21 @@ impl Calls {
             return;
         }
         let model = v["message"]["model"].as_str().unwrap_or("");
-        self.meta.usage.add(fresh, model);
+        self.meta.usage.add(fresh);
         self.meta
             .models
             .entry(model.to_string())
             .or_default()
-            .add(fresh, model);
+            .add(fresh);
         if let Some(agent) = v["agentId"].as_str() {
             self.agent_usage
                 .entry(agent.to_string())
                 .or_default()
-                .add(fresh, model);
+                .add(fresh);
         }
         // The turn belongs to the latest prompt.
         if let Some(prompt) = self.list.iter_mut().rev().find(|c| c.kind == Kind::Prompt) {
-            prompt.usage.add(fresh, model);
+            prompt.usage.add(fresh);
         }
     }
 
@@ -1004,20 +990,19 @@ mod tests {
     }
 
     #[test]
-    fn claude_codes_own_cost_wins_and_only_later_messages_are_estimated() {
+    fn only_claude_codes_own_cost_is_reported_and_later_messages_mark_it_as_a_floor() {
         let msg = |id: &str| {
             format!(
-                r#"{{"type":"assistant","uuid":"{id}","message":{{"id":"{id}","model":"claude-sonnet-5-5","usage":{{"input_tokens":1000000,"output_tokens":0}},"content":[{{"type":"text","text":"{id}"}}]}}}}"#
+                r#"{{"type":"assistant","uuid":"{id}","message":{{"id":"{id}","model":"claude-sonnet-5-5","usage":{{"input_tokens":1000,"output_tokens":0}},"content":[{{"type":"text","text":"{id}"}}]}}}}"#
             )
         };
         let mut c = Calls::default();
         c.feed(&msg("a"));
-        assert_eq!(c.cost().map(|(_, exact)| exact), Some(false));
+        assert_eq!(c.cost(), None);
         c.feed(r#"{"type":"cost-state","totalCostUSD":9.0}"#);
-        assert_eq!(c.cost(), Some((9.0, true)));
+        assert_eq!(c.cost(), Some((9.0, false)));
         c.feed(&msg("b"));
-        let (cost, exact) = c.cost().unwrap();
-        assert!((cost - 11.0).abs() < 1e-9 && !exact, "{cost}");
+        assert_eq!(c.cost(), Some((9.0, true)));
     }
 
     #[test]
@@ -1038,10 +1023,7 @@ mod tests {
             (usage.tokens.input, usage.tokens.output),
             (1_000_000, 500_000)
         );
-        // Sonnet 5.5: $2 per MTok in, $10 out.
-        assert!((usage.cost - 7.0).abs() < 1e-9, "{}", usage.cost);
         assert_eq!(c.list[0].usage.tokens.output, 500_000);
-        assert!(!usage.unpriced);
     }
 
     #[test]

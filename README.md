@@ -73,8 +73,8 @@ Press `?` in the app for this list.
 | `p` | open the chat picker (a chat opens in a new tab) |
 | `L` / `H` / `w` | next / previous tab, close the tab |
 | `:` | command palette: find any action by name |
-| `i` | session stats: cost per model, costliest turns |
-| `$` | jump to the costliest turn |
+| `i` | session stats: tokens per model, heaviest turns |
+| `u` | jump to the turn that used the most tokens |
 | `Tab` / `Shift+Tab` | next older / next newer chat |
 | `t` | cycle the built-in themes |
 | `v` | switch the flow view (pipelines, CI steps) on or off |
@@ -120,12 +120,12 @@ Claude Code writes each subagent's calls to its own file, `<session>/subagents/a
   ╰─✓ 0.2s  ↳SubagentHandback
 ```
 
-A subagent that is still running is open, so you can watch it work. Once it finishes it folds to `▸ 2 calls`, because a long one (hundreds of calls) would bury the main thread. `l` unfolds it and `h` folds it again; on one of its calls, `h` folds the parent and moves up to it. A call that started a subagent says what it cost (`▸ 3 calls · ~$0.02`) and `⟳ running` while the agent is still working. Its details open with the agent's kind and state, its description, how many calls it made and what it used, then the prompt it was given and what it handed back, both as readable text:
+A subagent that is still running is open, so you can watch it work. Once it finishes it folds to `▸ 2 calls`, because a long one (hundreds of calls) would bury the main thread. `l` unfolds it and `h` folds it again; on one of its calls, `h` folds the parent and moves up to it. A call that started a subagent says what it used (`▸ 3 calls · 72.3k tok`) and `⟳ running` while the agent is still working. Its details open with the agent's kind and state, its description, how many calls it made and what it used, then the prompt it was given and what it handed back, both as readable text:
 
 ```
  agent · general-purpose ▶ ✓ finished ▶
 Scan docs for stale examples
-3 calls · 72.3k tokens · ~$0.02
+3 calls · 72.3k tokens
 
 ── prompt ──
 Check docs/checkout.md against src/checkout.ts and list examples that no longer match.
@@ -138,11 +138,9 @@ A background agent has no result yet, so it is attached to the latest Agent, Tas
 
 ## Tokens and cost
 
-The footer shows what the chat has used so far, subagents included: `↑528.4k ↓289.1k ⚡42.7M · ~$12.76`. `↑` is new input plus cache writes, `↓` is output and `⚡` is cache reads. A prompt's details show what that turn used.
+The footer shows what the chat has used so far, subagents included: `↑528.4k ↓289.1k ⚡42.7M`. `↑` is new input plus cache writes, `↓` is output and `⚡` is cache reads. Each prompt row and its details show what that turn used, `u` jumps to the heaviest turn, and `i` opens the session stats.
 
-The dollar figure is an estimate (`~`) from published per-token prices for the Fable, Opus, Sonnet and Haiku families, with cache reads and 5-minute cache writes priced separately. A model that is not in the table still has its tokens counted but is left out of the dollars, and the figure then ends in `+` to say it is a lower bound. Batch discounts, priority tiers and 1-hour cache writes are not modeled, so it can differ from a bill.
-
-A message's usage is repeated on each of its content blocks in the transcript, so it is counted once per message.
+The header shows the session's cost only when Claude Code wrote it into the transcript itself (`$15.43`, or `$15.43+` when newer messages came after its last snapshot). Skopos does not price tokens on its own, because a guess would not be a number you could trust.
 
 ## Remembered settings
 

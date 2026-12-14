@@ -829,10 +829,10 @@ impl App {
         }
     }
 
-    // The prompt whose turn cost the most; leaves follow so the view stays there.
-    fn go_to_costliest(&mut self) {
-        let Some(&index) = self.calls.costliest_turns(1).first() else {
-            self.toast = Some(("no priced turn yet".to_string(), Instant::now()));
+    // The prompt whose turn used the most tokens; leaves follow so the view stays there.
+    fn go_to_heaviest(&mut self) {
+        let Some(&index) = self.calls.heaviest_turns(1).first() else {
+            self.toast = Some(("no turn with tokens yet".to_string(), Instant::now()));
             return;
         };
         self.follow = false;
@@ -848,7 +848,7 @@ impl App {
             KeyCode::Char('i') => {
                 self.help = Some(Help::with("session", stats::lines(&self.calls, &self.look)))
             }
-            KeyCode::Char('$') => self.go_to_costliest(),
+            KeyCode::Char('u') => self.go_to_heaviest(),
             KeyCode::Char('!') => {
                 self.problems = Some(Problems::open(&self.calls.list, self.state.selected()))
             }

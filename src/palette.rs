@@ -11,8 +11,8 @@ use ratatui::{
 // What the palette can run: a label and the key that does it.
 const ACTIONS: &[(&str, char)] = &[
     ("Pick a chat", 'p'),
-    ("Session stats and costliest turns", 'i'),
-    ("Jump to the costliest turn", '$'),
+    ("Session stats and heaviest turns", 'i'),
+    ("Jump to the turn that used the most tokens", 'u'),
     ("List failed, blocked and interrupted calls", '!'),
     ("Next failed call", 'e'),
     ("Previous failed call", 'E'),
@@ -131,12 +131,12 @@ mod tests {
     #[test]
     fn typing_filters_and_enter_runs_the_chosen_action() {
         let mut p = Palette::default();
-        for c in "cost".chars() {
+        for c in "turn".chars() {
             press(&mut p, KeyCode::Char(c));
         }
         assert!(matches!(press(&mut p, KeyCode::Enter), Outcome::Run('i')));
         press(&mut p, KeyCode::Down);
-        assert!(matches!(press(&mut p, KeyCode::Enter), Outcome::Run('$')));
+        assert!(matches!(press(&mut p, KeyCode::Enter), Outcome::Run('u')));
         assert!(matches!(press(&mut p, KeyCode::Esc), Outcome::Close));
     }
 

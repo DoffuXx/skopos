@@ -70,15 +70,13 @@ pub fn row(call: &Call, look: &Look, info: &RowInfo, note: Option<&str>) -> List
     ListItem::new(line)
 }
 
-// A few words on a call that started a subagent: still working, or what it cost. Rows are narrow, so only this.
+// A few words on a call that started a subagent: still working, or what it used. Rows are narrow, so only this.
 pub fn agent_note(info: &AgentInfo, look: &Look) -> String {
     let mut parts: Vec<String> = Vec::new();
     if info.running {
         parts.push(format!("{} running", look.icons.background));
     }
-    if info.usage.cost > 0.0 {
-        parts.push(format!("~{}", crate::cost::dollars(info.usage.cost)));
-    } else if info.usage.tokens.total() > 0 {
+    if info.usage.tokens.total() > 0 {
         parts.push(format!(
             "{} tok",
             crate::cost::short_count(info.usage.tokens.total())
@@ -125,10 +123,6 @@ fn agent_header(info: &AgentInfo, look: &Look, width: usize) -> Vec<Line<'static
             crate::cost::short_count(info.usage.tokens.total())
         ));
     }
-    if info.usage.cost > 0.0 {
-        let more = if info.usage.unpriced { "+" } else { "" };
-        stats.push(format!("~{}{more}", crate::cost::dollars(info.usage.cost)));
-    }
     lines.push(Line::from(stats.join(" · ")).dim());
     lines.push(Line::raw(""));
     lines
@@ -161,9 +155,9 @@ fn row_line(call: &Call, look: &Look) -> Line<'static> {
             if !turn.is_empty() {
                 spans.push(Span::styled(format!("  {turn}"), dim));
             }
-            if call.usage.cost >= 0.005 {
+            if call.usage.tokens.total() > 0 {
                 spans.push(Span::styled(
-                    format!("  ~{}", crate::cost::dollars(call.usage.cost)),
+                    format!("  {}", crate::cost::short_count(call.usage.tokens.total())),
                     fg(t.green),
                 ));
             }
@@ -236,13 +230,8 @@ pub fn detail_text(
             let used = if spent.tokens.total() == 0 {
                 String::new()
             } else {
-                let cost = if spent.cost > 0.0 {
-                    format!(" · ~{}", crate::cost::dollars(spent.cost))
-                } else {
-                    String::new()
-                };
                 format!(
-                    "  {} tokens{cost}",
+                    "  {} tokens",
                     crate::cost::short_count(spent.tokens.total())
                 )
             };

@@ -1,5 +1,5 @@
 use crate::{
-    cost::{self, dollars, short_count},
+    cost::dollars,
     parse::{Calls, Kind, Status},
     ui::Look,
 };
@@ -9,12 +9,11 @@ use ratatui::{
     text::{Line, Span},
 };
 
-const GAUGE_CELLS: usize = 10;
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 // A call still without a result in a session that went quiet is a leftover, not live work.
 const LIVE_SECS: i64 = 15 * 60;
 
-// The strip above the panes: cost, context window, prompt cache and model on the left, live work on the right.
+// The strip above the panes: cost, prompt cache and model on the left, live work on the right.
 // Whatever does not fit the width is dropped, least important last.
 pub fn line(calls: &Calls, look: &Look, width: usize, tick: usize) -> Line<'static> {
     let (t, icons) = (&look.theme, &look.icons);
@@ -22,39 +21,14 @@ pub fn line(calls: &Calls, look: &Look, width: usize, tick: usize) -> Line<'stat
     let sep = Span::styled("  │  ", Style::new().fg(t.dim.color()));
     let mut left: Vec<Vec<Span<'static>>> = Vec::new();
 
-    if let Some((total, exact)) = calls.cost() {
-        let lead = if exact { "" } else { "~" };
-        let more = if meta.usage.unpriced { "+" } else { "" };
+    if let Some((total, floor)) = calls.cost() {
+        let more = if floor { "+" } else { "" };
         left.push(vec![Span::styled(
-            format!("{}{lead}{}{more}", icons.cost, dollars(total)),
+            format!("{}{}{more}", icons.cost, dollars(total)),
             Style::new()
                 .fg(t.green.color())
                 .add_modifier(Modifier::BOLD),
         )]);
-    }
-    if let (Some(model), true) = (&meta.model, meta.context > 0) {
-        let window = cost::window(model, meta.peak_context);
-        let share = (meta.context as f64 / window as f64).min(1.0);
-        let filled = (share * GAUGE_CELLS as f64).round() as usize;
-        let color = match share {
-            s if s >= 0.9 => t.red,
-            s if s >= 0.7 => t.yellow,
-            _ => t.green,
-        };
-        left.push(vec![
-            Span::styled(icons.context.to_string(), Style::new().fg(color.color())),
-            Span::styled("█".repeat(filled), Style::new().fg(color.color())),
-            Span::styled(
-                "░".repeat(GAUGE_CELLS - filled),
-                Style::new().fg(t.dim.color()),
-            ),
-            Span::raw(format!(
-                " {:.0}% {}/{}",
-                share * 100.0,
-                short_count(meta.context),
-                short_count(window)
-            )),
-        ]);
     }
     if let Some(span) = cache(calls, look) {
         left.push(vec![span]);
@@ -173,20 +147,20 @@ mod tests {
     }
 
     #[test]
-    fn shows_cost_context_and_cache_and_drops_the_tail_when_narrow() {
+    fn shows_cost_and_cache_and_drops_the_tail_when_narrow() {
         let mut calls = Calls::default();
         let now = Utc::now().to_rfc3339();
         calls.feed(&format!(
-            r#"{{"type":"assistant","uuid":"a","timestamp":"{now}","message":{{"id":"m","model":"claude-sonnet-5-5","usage":{{"input_tokens":1000000,"output_tokens":0,"cache_read_input_tokens":0}},"content":[{{"type":"text","text":"hi"}}]}}}}"#
+            r#"{{"type":"assistant","uuid":"a","timestamp":"{now}","message":{{"id":"m","model":"claude-sonnet-5-5","usage":{{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":10,"cache_creation":{{"ephemeral_1h_input_tokens":10}}}},"content":[{{"type":"text","text":"hi"}}]}}}}"#
         ));
+        calls.feed(r#"{"type":"cost-state","totalCostUSD":2.0}"#);
         let look = Look {
             icons: crate::icons::Icons::plain(),
             theme: crate::theme::Theme::default(),
             flow: true,
         };
         let wide = text(&line(&calls, &look, 120, 0));
-        assert!(wide.contains("~$2.00"), "{wide}");
-        assert!(wide.contains("500%") || wide.contains("100%"), "{wide}");
+        assert!(wide.contains("$2.00") && !wide.contains("~"), "{wide}");
         assert!(wide.contains("cache"), "{wide}");
         assert!(wide.contains("claude-sonnet-5-5"), "{wide}");
         let (strip, cells) = tabs(&["a", "bb"], Some(1), &look, 0);

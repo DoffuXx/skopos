@@ -4,16 +4,14 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
-### Fixed
-- The session cost now uses Claude Code's own total from the transcript (`cost-state`) and shows it without a `~`; messages after that snapshot are estimated and the figure turns into `~$` again. Checked against the real total on a 2,900-line session: `$15.43` in both.
-- The estimate priced cache writes at 1.25× and Sonnet 5.5 cache reads at $0.20. Claude Code writes mostly to the 1-hour cache (2× the input price) and Sonnet 5.5 reads at $0.10, so those are now used.
+### Changed
+- **Dollars are shown only when they are exact.** The session cost is Claude Code's own total from the transcript (`cost-state`, written in most sessions), shown as `$15.43`, or `$15.43+` when newer messages came after its last snapshot. Skopos no longer prices tokens itself: the old per-turn, per-agent and per-session `~$` estimates were off by 5-15% and, on resumed sessions, by 2-3x, so they are gone along with the price table. Tokens, which are counted exactly, are shown instead.
 
 ### Added
-- **Header strip.** A line above the panes with the session cost, a context-window gauge (green, yellow past 70%, red past 90%), how long the prompt cache stays warm (`cold` once it expired), the model, and on the right the call running now with a spinner and its elapsed time. What does not fit the width is dropped, least important last. Cost and model left the footer.
+- **Header strip.** A line above the panes with Claude Code's own session cost, how long the prompt cache stays warm (`cold` once it expired; shown only once the transcript has revealed the lifetime), the model, and on the right the call running now with a spinner and its elapsed time. What does not fit the width is dropped, least important last. Cost and model left the footer.
 - **Tabs.** A chat chosen in the picker opens in a new tab; the strip appears once two are open. `L` and `H` step through them, `w` closes one, a click switches. A tab reloads its chat when you return to it, so the selection is not kept. `Tab` and `Shift+Tab` still step through all chats in the current tab.
-- **Context window.** The gauge infers a 1M window when the session ever read more than 200K in one message, since transcripts do not record the window.
-- **Cost per turn.** Each prompt row shows what its turn cost; `$` jumps to the costliest one.
-- **Session stats (`i`).** The total, tokens by kind, the subagents' share, a table per model and the five costliest turns.
+- **Tokens per turn.** Each prompt row shows how many tokens its turn used; `u` jumps to the heaviest one.
+- **Session stats (`i`).** The cost, tokens by kind, tokens per model and the five heaviest turns.
 - **Command palette (`:`).** Type a few words to find any action by name and run it.
 - **Subagent details.** A call that started a subagent shows its cost and `⟳ running` on its row, and its details open with the agent's kind, state, description, call count and token cost, followed by the prompt it was given and the result it handed back as readable Markdown.
 - **Running agents attach sooner.** A background agent is placed under its parent as soon as it starts, by best guess, instead of at the end of the list until its result arrives. A running agent stays open and a finished one folds.
@@ -58,10 +56,8 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 - Long lines wrap with a `↪` marker on each continuation row.
 - Long logs keep both the start and the end instead of only the start, so the error at the bottom of a build log is no longer cut off.
 
-### Fixed
-- Line numbers in `Read` output are right-aligned. Claude Code does not pad them, so code used to shift right at line 10.
-
-## [0.1.0] - 2026-12-13
+### Changed
+- **Dollars are shown only when they are exact.** The session cost is Claude Code's own total from the transcript (`cost-state`, written in most sessions), shown as `$15.43`, or `$15.43+` when newer messages came after its last snapshot. Skopos no longer prices tokens itself: the old per-turn, per-agent and per-session `~$` estimates were off by 5-15% and, on resumed sessions, by 2-3x, so they are gone along with the price table. Tokens, which are counted exactly, are shown instead.
 
 ### Added
 - First release: a terminal viewer that follows a Claude Code session live, with commands on the left and their output on the right, a details view, syntax highlighting for commands, file reads and diffs, output drawn by its shape (JSON tables, Markdown, colored logs), themes, Nerd Font icons and an "Ask Claude" key. Secrets that look like API keys are redacted before display.

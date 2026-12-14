@@ -40,8 +40,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("y", "copy the output to the clipboard"),
             (":", "command palette: find any action by name"),
-            ("i", "session stats: cost per model, costliest turns"),
-            ("$", "jump to the costliest turn"),
+            ("i", "session stats: tokens per model, heaviest turns"),
+            ("u", "jump to the turn that used the most tokens"),
             ("p", "pick a chat; it opens in a new tab"),
             ("L / H   w", "next / previous tab, close the tab"),
             ("tab / shift+tab", "next older / newer chat"),
