@@ -334,7 +334,13 @@ impl App {
                 self.state.select(Some(last.index));
             }
             terminal.draw(|frame| self.render(frame))?;
-            if event::poll(Duration::from_millis(250))? {
+            // While the file is still being read there is no waiting: the next chunk is due.
+            let wait = if self.tailer.progress().is_some() {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(250)
+            };
+            if event::poll(wait)? {
                 match event::read()? {
                     // Press only; release events would double every keystroke.
                     Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key),
@@ -687,10 +693,11 @@ impl App {
             let style = style::tone(&self.look.theme, style::Tone::Key);
             frame.render_widget(Paragraph::new(message.clone()).style(style), left_area);
         } else {
-            let hints = fit_words(
-                &self.hints(),
-                usize::from(left_area.width).saturating_sub(4),
-            );
+            let mut hints = self.hints();
+            if let Some(percent) = self.tailer.progress() {
+                hints.insert(0, format!("⟳ loading {percent}%"));
+            }
+            let hints = fit_words(&hints, usize::from(left_area.width).saturating_sub(4));
             frame.render_widget(
                 Paragraph::new(style::hints(&self.look.theme, &hints)),
                 left_area,

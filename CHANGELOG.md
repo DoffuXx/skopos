@@ -4,6 +4,9 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Fixed
+- **Big transcripts no longer freeze the start.** A 240 MB session (15,000 lines) showed nothing for over 100 seconds because every line was cut out of the buffer separately, which moved the rest of the file each time, and the whole file was read before the first frame. Lines are now split in one pass and the file is read in 8 MB pieces: the first frame appears in about a quarter of a second, the footer shows `⟳ loading 42%`, the keys work while it loads, and the whole file is in after about 3 seconds.
+
 ### Changed
 - **Dollars are shown only when they are exact.** The session cost is Claude Code's own total from the transcript (`cost-state`, written in most sessions), shown as `$15.43`, or `$15.43+` when newer messages came after its last snapshot. Skopos no longer prices tokens itself: the old per-turn, per-agent and per-session `~$` estimates were off by 5-15% and, on resumed sessions, by 2-3x, so they are gone along with the price table. Tokens, which are counted exactly, are shown instead.
 
