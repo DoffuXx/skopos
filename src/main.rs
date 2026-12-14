@@ -2,11 +2,13 @@ mod agents;
 mod ask;
 mod cost;
 mod flow;
+mod header;
 mod help;
 mod highlight;
 mod icons;
 mod mask;
 mod md;
+mod palette;
 mod parse;
 mod picker;
 mod pipeline;
@@ -14,6 +16,7 @@ mod problems;
 mod rows;
 mod settings;
 mod shape;
+mod stats;
 mod tail;
 mod theme;
 mod ui;
@@ -31,6 +34,7 @@ use crossterm::{
 use help::Help;
 use highlight::Highlighter;
 use icons::Icons;
+use palette::Palette;
 use parse::{Call, Calls, Status};
 use picker::{Outcome, Picker, contains};
 use problems::Problems;
@@ -212,6 +216,9 @@ struct App {
     // The list of failed, blocked and interrupted calls (`!`).
     problems: Option<Problems>,
     help: Option<Help>,
+    palette: Option<Palette>,
+    // Frames drawn, for the spinner.
+    tick: usize,
     // Subagent logs beside the session file, and the calls whose fold state the user flipped.
     agents: AgentFiles,
     toggled: HashSet<String>,
@@ -262,6 +269,8 @@ impl App {
             picker: None,
             problems: None,
             help: None,
+            palette: None,
+            tick: 0,
             toggled: HashSet::new(),
             list_offset: 0,
             mouse: false,
@@ -319,8 +328,17 @@ impl App {
             let paint = Style::new().bg(bg.color()).fg(theme.fg.color());
             frame.render_widget(Block::new().style(paint), frame.area());
         }
-        let [main, footer] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
+        let [head, main, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+        self.tick = self.tick.wrapping_add(1);
+        frame.render_widget(
+            header::line(&self.calls, &self.look, usize::from(head.width), self.tick),
+            head,
+        );
         if self.view_open {
             self.render_view(frame, main);
         } else {
@@ -335,6 +353,9 @@ impl App {
         }
         if let Some(help) = self.help.as_mut() {
             help.draw(frame, frame.area(), &self.look);
+        }
+        if let Some(palette) = &self.palette {
+            palette.draw(frame, frame.area(), &self.look);
         }
     }
 
@@ -657,11 +678,6 @@ impl App {
                 cost::short_count(t.output),
                 cost::short_count(t.cache_read)
             ));
-            if let Some((cost, exact)) = self.calls.cost() {
-                let lead = if exact { "" } else { "~" };
-                let more = if usage.unpriced { "+" } else { "" };
-                parts.push(format!("{lead}{}{more}", cost::dollars(cost)));
-            }
         }
         let problems = problems::count(&self.calls.list);
         if problems > 0 {
@@ -669,9 +685,6 @@ impl App {
         }
         if let Some(branch) = &meta.branch {
             parts.push(format!("{}{branch}", icons.branch));
-        }
-        if let Some(model) = &meta.model {
-            parts.push(format!("{}{model}", icons.model));
         }
         if let Some(name) = self.path.file_name() {
             parts.push(name.to_string_lossy().into_owned());
@@ -698,6 +711,8 @@ impl App {
             if help.key(key) {
                 self.help = None;
             }
+        } else if self.palette.is_some() {
+            self.on_palette_key(key);
         } else if self.picker.is_some() {
             self.on_picker_key(key);
         } else if self.problems.is_some() {
@@ -710,6 +725,20 @@ impl App {
             self.on_view_key(key.code);
         } else {
             self.on_list_key(key.code);
+        }
+    }
+
+    fn on_palette_key(&mut self, key: KeyEvent) {
+        let Some(palette) = self.palette.as_mut() else {
+            return;
+        };
+        match palette.key(key) {
+            palette::Outcome::Stay => {}
+            palette::Outcome::Close => self.palette = None,
+            palette::Outcome::Run(c) => {
+                self.palette = None;
+                self.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            }
         }
     }
 
@@ -772,11 +801,26 @@ impl App {
         }
     }
 
+    // The prompt whose turn cost the most; leaves follow so the view stays there.
+    fn go_to_costliest(&mut self) {
+        let Some(&index) = self.calls.costliest_turns(1).first() else {
+            self.toast = Some(("no priced turn yet".to_string(), Instant::now()));
+            return;
+        };
+        self.follow = false;
+        self.state.select(Some(index));
+    }
+
     // Keys that mean the same in the list and in the details view: chat chooser, chat stepping, theme.
     fn on_global_key(&mut self, code: KeyCode) -> bool {
         match code {
             KeyCode::Char('p') => self.picker = Some(Picker::open(&self.path)),
             KeyCode::Char('?') => self.help = Some(Help::new()),
+            KeyCode::Char(':') => self.palette = Some(Palette::default()),
+            KeyCode::Char('i') => {
+                self.help = Some(Help::with("session", stats::lines(&self.calls, &self.look)))
+            }
+            KeyCode::Char('$') => self.go_to_costliest(),
             KeyCode::Char('!') => {
                 self.problems = Some(Problems::open(&self.calls.list, self.state.selected()))
             }
@@ -981,6 +1025,12 @@ impl App {
             _ => 0,
         };
         let click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        if self.palette.is_some() {
+            if click {
+                self.palette = None;
+            }
+            return;
+        }
         if let Some(help) = self.help.as_mut() {
             if wheel != 0 {
                 help.scroll_by(WHEEL_ROWS * wheel as i16);

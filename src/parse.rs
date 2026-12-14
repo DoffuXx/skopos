@@ -101,6 +101,13 @@ pub struct Meta {
     // main file's estimated cost was at that point.
     pub reported: Option<f64>,
     pub reported_at: f64,
+    // What the latest main-thread message read: how full the context window is.
+    pub context: u64,
+    // When the main thread last answered, and how long its prompt cache lives (5 minutes or 1 hour).
+    pub last_at: Option<DateTime<Utc>>,
+    pub cache_ttl: u64,
+    // Estimated usage per model.
+    pub models: HashMap<String, Usage>,
 }
 
 #[derive(Debug, Default)]
@@ -423,6 +430,38 @@ impl Calls {
         rows
     }
 
+    fn on_main_usage(&mut self, v: &Value, usage: Tokens) {
+        if usage.prompt() > 0 {
+            self.meta.context = usage.prompt();
+        }
+        if usage.write_1h > 0 {
+            self.meta.cache_ttl = 3600;
+        } else if usage.cache_write > 0 {
+            self.meta.cache_ttl = 300;
+        }
+        if let Some(at) = v["timestamp"]
+            .as_str()
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+        {
+            self.meta.last_at = Some(at.with_timezone(&Utc));
+        }
+    }
+
+    // What the subagents used, estimated.
+    pub fn agents_cost(&self) -> f64 {
+        self.agent_usage.values().map(|u| u.cost).sum()
+    }
+
+    // The prompts whose turns cost the most, dearest first.
+    pub fn costliest_turns(&self, count: usize) -> Vec<usize> {
+        let mut turns: Vec<usize> = (0..self.list.len())
+            .filter(|&i| self.list[i].kind == Kind::Prompt && self.list[i].usage.cost > 0.0)
+            .collect();
+        turns.sort_by(|&a, &b| self.list[b].usage.cost.total_cmp(&self.list[a].usage.cost));
+        turns.truncate(count);
+        turns
+    }
+
     // The estimated cost of the main transcript alone: subagent files are read after it, so they are left out.
     fn main_cost(&self) -> f64 {
         self.meta.usage.cost - self.agent_usage.values().map(|u| u.cost).sum::<f64>()
@@ -462,6 +501,9 @@ impl Calls {
             .to_string();
         let before = self.counted.get(&id).copied().unwrap_or_default();
         let merged = before.max(seen);
+        if v["agentId"].is_null() {
+            self.on_main_usage(v, merged);
+        }
         let fresh = merged.since(before);
         self.counted.insert(id, merged);
         if fresh == Tokens::default() {
@@ -469,6 +511,11 @@ impl Calls {
         }
         let model = v["message"]["model"].as_str().unwrap_or("");
         self.meta.usage.add(fresh, model);
+        self.meta
+            .models
+            .entry(model.to_string())
+            .or_default()
+            .add(fresh, model);
         if let Some(agent) = v["agentId"].as_str() {
             self.agent_usage
                 .entry(agent.to_string())

@@ -135,6 +135,15 @@ impl Usage {
     }
 }
 
+// The context window in tokens. Transcripts do not record it, so it comes from the model id: 200K, or 1M for a "[1m]" id.
+pub fn window(model: &str) -> u64 {
+    if model.to_lowercase().contains("1m") {
+        1_000_000
+    } else {
+        200_000
+    }
+}
+
 pub fn short_count(n: u64) -> String {
     match n {
         0..1_000 => n.to_string(),

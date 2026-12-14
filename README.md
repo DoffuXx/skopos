@@ -71,6 +71,9 @@ Press `?` in the app for this list.
 | --- | --- |
 | `y` | copy the selected call's output to the clipboard |
 | `p` | open the chat picker |
+| `:` | command palette: find any action by name |
+| `i` | session stats: cost per model, costliest turns |
+| `$` | jump to the costliest turn |
 | `Tab` / `Shift+Tab` | next older / next newer chat |
 | `t` | cycle the built-in themes |
 | `v` | switch the flow view (pipelines, CI steps) on or off |

@@ -39,6 +39,9 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Anywhere",
         &[
             ("y", "copy the output to the clipboard"),
+            (":", "command palette: find any action by name"),
+            ("i", "session stats: cost per model, costliest turns"),
+            ("$", "jump to the costliest turn"),
             ("p", "pick a chat"),
             ("tab / shift+tab", "next older / newer chat"),
             ("t", "cycle the themes"),
@@ -63,6 +66,8 @@ const KEY_WIDTH: usize = 22;
 pub struct Help {
     scroll: u16,
     popup: Rect,
+    // A popup with its own title and lines (the session stats) instead of the key list.
+    custom: Option<(String, Vec<Line<'static>>)>,
 }
 
 impl Help {
@@ -70,13 +75,21 @@ impl Help {
         Self {
             scroll: 0,
             popup: Rect::default(),
+            custom: None,
+        }
+    }
+
+    pub fn with(title: &str, lines: Vec<Line<'static>>) -> Self {
+        Self {
+            custom: Some((title.to_string(), lines)),
+            ..Self::new()
         }
     }
 
     // True when the help should close.
     pub fn key(&mut self, key: KeyEvent) -> bool {
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q' | '?') | KeyCode::Enter => return true,
+            KeyCode::Esc | KeyCode::Char('q' | '?' | 'i') | KeyCode::Enter => return true,
             KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
             KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_add(10),
@@ -98,7 +111,12 @@ impl Help {
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, look: &Look) {
         let t = &look.theme;
         let mut lines: Vec<Line> = Vec::new();
-        for (title, keys) in SECTIONS {
+        let mut title = " keys ".to_string();
+        if let Some((name, body)) = &self.custom {
+            lines = body.clone();
+            title = format!(" {name} ");
+        }
+        for (title, keys) in SECTIONS.iter().filter(|_| self.custom.is_none()) {
             if !lines.is_empty() {
                 lines.push(Line::raw(""));
             }
@@ -121,7 +139,7 @@ impl Help {
         frame.render_widget(Clear, popup);
         let block = Block::bordered()
             .border_style(Style::new().fg(t.aqua.color()))
-            .title(" keys ")
+            .title(title)
             .title_bottom(" j/k scroll · esc close ");
         let inner = block.inner(popup);
         // Scrolling stops when the last line is in view.

@@ -9,6 +9,10 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 - The estimate priced cache writes at 1.25× and Sonnet 5.5 cache reads at $0.20. Claude Code writes mostly to the 1-hour cache (2× the input price) and Sonnet 5.5 reads at $0.10, so those are now used.
 
 ### Added
+- **Header strip.** A line above the panes with the session cost, a context-window gauge (green, yellow past 70%, red past 90%), how long the prompt cache stays warm (`cold` once it expired), the model, and on the right the call running now with a spinner and its elapsed time. What does not fit the width is dropped, least important last. Cost and model left the footer.
+- **Cost per turn.** Each prompt row shows what its turn cost; `$` jumps to the costliest one.
+- **Session stats (`i`).** The total, tokens by kind, the subagents' share, a table per model and the five costliest turns.
+- **Command palette (`:`).** Type a few words to find any action by name and run it.
 - **Subagent details.** A call that started a subagent shows its cost and `⟳ running` on its row, and its details open with the agent's kind, state, description, call count and token cost, followed by the prompt it was given and the result it handed back as readable Markdown.
 - **Running agents attach sooner.** A background agent is placed under its parent as soon as it starts, by best guess, instead of at the end of the list until its result arrives. A running agent stays open and a finished one folds.
 

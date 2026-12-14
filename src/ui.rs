@@ -161,6 +161,12 @@ fn row_line(call: &Call, look: &Look) -> Line<'static> {
             if !turn.is_empty() {
                 spans.push(Span::styled(format!("  {turn}"), dim));
             }
+            if call.usage.cost >= 0.005 {
+                spans.push(Span::styled(
+                    format!("  ~{}", crate::cost::dollars(call.usage.cost)),
+                    fg(t.green),
+                ));
+            }
             spans.push(Span::styled(
                 format!("  {}", call.summary),
                 Style::new().bold(),
