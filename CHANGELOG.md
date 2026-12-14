@@ -4,6 +4,8 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 ### Fixed
 - **Polish.** A row that does not fit now ends in `…` instead of being cut mid-word, an empty list or output pane says what it is waiting for (and the chat picker says when there are no chats), the toast ("copied 12 lines") is a pill on the right so the key hints stay visible, the selected narration row is no longer dimmed, and "copied 1 line" is singular.
 - **Popups sat on the wrong background.** They cleared their area to the terminal's own color while the rest of the screen used the theme's, which left an off-color rectangle with square corners showing past the rounded border. Popups now fill with the theme's background, and the screen behind them is dimmed so the popup is the one thing in focus.
@@ -77,5 +79,7 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 ### Added
 - First release: a terminal viewer that follows a Claude Code session live, with commands on the left and their output on the right, a details view, syntax highlighting for commands, file reads and diffs, output drawn by its shape (JSON tables, Markdown, colored logs), themes, Nerd Font icons and an "Ask Claude" key. Secrets that look like API keys are redacted before display.
 
+[Unreleased]: https://github.com/DoffuXx/skopos/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/DoffuXx/skopos/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/DoffuXx/skopos/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/DoffuXx/skopos/releases/tag/v0.2.0
