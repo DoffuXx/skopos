@@ -1,5 +1,8 @@
+mod agents;
 mod ask;
+mod cost;
 mod flow;
+mod help;
 mod highlight;
 mod icons;
 mod mask;
@@ -15,9 +18,11 @@ mod tail;
 mod theme;
 mod ui;
 
+use agents::AgentFiles;
 use ask::{Ask, Reply};
 use color_eyre::eyre::eyre;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use help::Help;
 use highlight::Highlighter;
 use icons::Icons;
 use parse::{Call, Calls, Status};
@@ -28,11 +33,14 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Margin, Rect},
     style::{Modifier, Style, Stylize},
     text::Text,
-    widgets::{Block, List, ListItem, ListState, Paragraph},
+    widgets::{
+        Block, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation,
+        ScrollbarState,
+    },
 };
 use settings::{MAX_SPLIT, MIN_SPLIT, Settings};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Write,
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
@@ -41,6 +49,7 @@ use std::{
 use tail::{LiveOutput, Tailer};
 use theme::Theme;
 use ui::{Look, ask_lines, detail_text, row, view_text};
+use unicode_width::UnicodeWidthStr;
 
 const SCROLL_STEP: u16 = 10;
 // Past this a line of text is too long to scan; the details view stops stretching on a wide terminal.
@@ -175,6 +184,12 @@ struct App {
     picker: Option<Picker>,
     // The list of failed, blocked and interrupted calls (`!`).
     problems: Option<Problems>,
+    help: Option<Help>,
+    // Subagent logs beside the session file, and the calls whose fold state the user flipped.
+    agents: AgentFiles,
+    toggled: HashSet<String>,
+    // First list row on screen, kept between frames so scrolling is stable.
+    list_offset: usize,
     theme_index: Option<usize>,
     // Share of the screen the command list takes, whether the sides are swapped, and whether the panes stack.
     split: u16,
@@ -188,6 +203,7 @@ impl App {
     fn new(path: PathBuf, settings: &Settings, look: Look, theme_index: Option<usize>) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            agents: AgentFiles::new(&path),
             tailer: Tailer::new(path.clone()),
             path,
             calls: Calls::default(),
@@ -213,6 +229,9 @@ impl App {
             rx,
             picker: None,
             problems: None,
+            help: None,
+            toggled: HashSet::new(),
+            list_offset: 0,
             theme_index,
             split: settings.split(),
             swapped: settings.swapped.unwrap_or(false),
@@ -230,11 +249,20 @@ impl App {
                     self.calls.feed(&line);
                 }
             }
+            let update = self.agents.poll();
+            for (id, meta) in update.new_agents {
+                self.calls.register_agent(&id, meta);
+            }
+            for line in update.lines {
+                self.calls.feed(&line);
+            }
             while let Ok((index, result)) = self.rx.try_recv() {
                 self.on_reply(index, result);
             }
-            if self.follow && !self.calls.list.is_empty() {
-                self.state.select(Some(self.calls.list.len() - 1));
+            if self.follow
+                && let Some(last) = self.calls.rows(&self.toggled).last()
+            {
+                self.state.select(Some(last.index));
             }
             terminal.draw(|frame| self.render(frame))?;
             if event::poll(Duration::from_millis(250))?
@@ -268,6 +296,9 @@ impl App {
         if let Some(problems) = self.problems.as_mut() {
             problems.draw(frame, frame.area(), &self.look);
         }
+        if let Some(help) = self.help.as_mut() {
+            help.draw(frame, frame.area(), &self.look);
+        }
     }
 
     fn framed(&self, title: String) -> Block<'static> {
@@ -297,7 +328,18 @@ impl App {
         .areas(main);
         let (left, right) = if self.swapped { (b, a) } else { (a, b) };
 
-        let items: Vec<ListItem> = self.calls.list.iter().map(|c| row(c, &self.look)).collect();
+        let rows = self.calls.rows(&self.toggled);
+        // A selected call that got folded away (its subagent finished) moves to the call that owns it.
+        if let Some(selected) = self.state.selected()
+            && !rows.iter().any(|r| r.index == selected)
+            && let Some(parent) = self.calls.parent_of(selected)
+        {
+            self.state.select(Some(parent));
+        }
+        let items: Vec<ListItem> = rows
+            .iter()
+            .map(|r| row(&self.calls.list[r.index], &self.look, r))
+            .collect();
         let problems = problems::count(&self.calls.list);
         let flagged = if problems > 0 {
             format!(" · {} {problems}", self.look.icons.warn)
@@ -313,7 +355,17 @@ impl App {
                 .bg(self.look.theme.selection.color())
                 .add_modifier(Modifier::BOLD),
         );
-        frame.render_stateful_widget(list, left, &mut self.state);
+        // The display position of the selection; `self.state` holds the call index, which is not the same
+        // once subagent calls are nested or folded.
+        let at = self
+            .state
+            .selected()
+            .and_then(|s| rows.iter().position(|r| r.index == s));
+        let mut shown = ListState::default()
+            .with_offset(self.list_offset)
+            .with_selected(at);
+        frame.render_stateful_widget(list, left, &mut shown);
+        self.list_offset = shown.offset();
 
         // A new selection starts at the top of its output.
         let selected = self.state.selected();
@@ -443,36 +495,28 @@ impl App {
             frame.render_widget(Paragraph::new(line).style(style), footer);
             return;
         }
-        let name = self
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default();
-        let icons = &self.look.icons;
-        let context = [
-            Some(name.to_string()),
-            self.calls
-                .meta
-                .branch
-                .as_ref()
-                .map(|b| format!("{}{b}", icons.branch)),
-            self.calls
-                .meta
-                .model
-                .as_ref()
-                .map(|m| format!("{}{m}", icons.model)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
         let toast = self
             .toast
             .as_ref()
             .filter(|(_, at)| at.elapsed() < Duration::from_secs(TOAST_SECS));
-        let hints = if let Some((message, _)) = toast {
-            message.clone()
-        } else if self.view_open {
+        let right = self.stats(usize::from(footer.width) / 2);
+        let [left_area, right_area] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(right.width() as u16 + 1),
+        ])
+        .areas(footer);
+        if let Some((message, _)) = toast {
+            let style = Style::new().fg(self.look.theme.yellow.color());
+            frame.render_widget(Paragraph::new(message.clone()).style(style), left_area);
+        } else {
+            frame.render_widget(Paragraph::new(self.hints()).dim(), left_area);
+        }
+        frame.render_widget(Paragraph::new(right).dim().right_aligned(), right_area);
+    }
+
+    // The keys worth showing right now; everything else is behind `?`.
+    fn hints(&self) -> String {
+        if self.view_open {
             let found = if self.hit_label.is_empty() {
                 String::new()
             } else {
@@ -484,22 +528,70 @@ impl App {
                 format!(" · /{}{found}", self.query)
             };
             format!(
-                "esc back · j/k J/K g/G scroll · / search · n/N next · e/E error · y copy · a ask · p chats · t theme · v flow{query}"
+                "esc back · j/k scroll · / search · n/N next · e/E error · y copy · ? help{query}"
             )
         } else {
             let follow = if self.follow { "follow" } else { "paused" };
             format!(
-                "{} rows · {follow} · j/k move · enter details · f follow · [ ] resize · s swap · o stack · y copy · p chats · tab next chat · t theme · v flow · q quit",
+                "{} rows · {follow} · j/k move · enter details · ! problems · p chats · ? help · q quit",
                 self.calls.list.len()
             )
-        };
-        // Hints come first so a narrow terminal clips the file name, not the keys.
-        frame.render_widget(Paragraph::new(format!("{hints} · {context}")).dim(), footer);
+        }
+    }
+
+    // Right side of the footer, most useful first; whatever does not fit in `budget` columns is dropped.
+    fn stats(&self, budget: usize) -> String {
+        let (meta, icons) = (&self.calls.meta, &self.look.icons);
+        let usage = meta.usage;
+        let mut parts: Vec<String> = Vec::new();
+        if usage.tokens.total() > 0 {
+            let t = usage.tokens;
+            parts.push(format!(
+                "↑{} ↓{} ⚡{}",
+                cost::short_count(t.input + t.cache_write),
+                cost::short_count(t.output),
+                cost::short_count(t.cache_read)
+            ));
+            if usage.cost > 0.0 {
+                let more = if usage.unpriced { "+" } else { "" };
+                parts.push(format!("~{}{more}", cost::dollars(usage.cost)));
+            }
+        }
+        let problems = problems::count(&self.calls.list);
+        if problems > 0 {
+            parts.push(format!("{} {problems}", icons.warn));
+        }
+        if let Some(branch) = &meta.branch {
+            parts.push(format!("{}{branch}", icons.branch));
+        }
+        if let Some(model) = &meta.model {
+            parts.push(format!("{}{model}", icons.model));
+        }
+        if let Some(name) = self.path.file_name() {
+            parts.push(name.to_string_lossy().into_owned());
+        }
+        let mut shown = String::new();
+        for part in parts {
+            let next = if shown.is_empty() {
+                part
+            } else {
+                format!("{shown} · {part}")
+            };
+            if next.width() > budget {
+                break;
+            }
+            shown = next;
+        }
+        shown
     }
 
     fn on_key(&mut self, key: KeyEvent) {
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {
             self.running = false;
+        } else if let Some(help) = self.help.as_mut() {
+            if help.key(key) {
+                self.help = None;
+            }
         } else if self.picker.is_some() {
             self.on_picker_key(key);
         } else if self.problems.is_some() {
@@ -578,6 +670,7 @@ impl App {
     fn on_global_key(&mut self, code: KeyCode) -> bool {
         match code {
             KeyCode::Char('p') => self.picker = Some(Picker::open(&self.path)),
+            KeyCode::Char('?') => self.help = Some(Help::new()),
             KeyCode::Char('!') => {
                 self.problems = Some(Problems::open(&self.calls.list, self.state.selected()))
             }
@@ -612,9 +705,67 @@ impl App {
         }
     }
 
+    // Moves the selection by `delta` rows of what is shown, so folded subagent calls are skipped over.
+    fn select_relative(&mut self, delta: isize) {
+        self.follow = false;
+        let rows = self.calls.rows(&self.toggled);
+        if rows.is_empty() {
+            return;
+        }
+        let here = self
+            .state
+            .selected()
+            .and_then(|s| rows.iter().position(|r| r.index == s))
+            .unwrap_or(0);
+        let next = here.saturating_add_signed(delta).min(rows.len() - 1);
+        self.state.select(Some(rows[next].index));
+    }
+
+    // h folds the selected call's subagent (from one of its calls, it moves up to the parent first); l unfolds it.
+    fn fold(&mut self, collapse: bool) {
+        let Some(selected) = self.state.selected() else {
+            return;
+        };
+        let target = if self.calls.list[selected].agent.is_some() {
+            self.calls.parent_of(selected)
+        } else {
+            Some(selected)
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let rows = self.calls.rows(&self.toggled);
+        let Some(fold) = rows.iter().find(|r| r.index == target).and_then(|r| r.fold) else {
+            return;
+        };
+        if fold.collapsed != collapse {
+            self.flip_fold(target);
+        }
+        if collapse {
+            self.state.select(Some(target));
+        }
+    }
+
+    // The fold state of a call is its default (open while running, folded when done) flipped if it is in `toggled`.
+    fn flip_fold(&mut self, call: usize) {
+        let id = self.calls.list[call].id.clone();
+        if !self.toggled.remove(&id) {
+            self.toggled.insert(id);
+        }
+    }
+
     // Selects a row, leaving follow mode and any open details view so the call is what is on screen.
     fn go_to(&mut self, row: usize) {
         self.follow = false;
+        // A call inside a folded subagent is only reachable once its parent is open.
+        let hidden = !self
+            .calls
+            .rows(&self.toggled)
+            .iter()
+            .any(|r| r.index == row);
+        if hidden && let Some(parent) = self.calls.parent_of(row) {
+            self.flip_fold(parent);
+        }
         self.view_open = false;
         self.state.select(Some(row));
     }
@@ -634,6 +785,9 @@ impl App {
             return;
         }
         self.tailer = Tailer::new(path.clone());
+        self.agents = AgentFiles::new(&path);
+        self.toggled.clear();
+        self.list_offset = 0;
         self.path = path;
         self.calls = Calls::default();
         self.state = ListState::default();
@@ -800,22 +954,18 @@ impl App {
         if self.on_global_key(code) {
             return;
         }
-        let last = self.calls.list.len().saturating_sub(1);
-        let current = self.state.selected().unwrap_or(0);
         match code {
             KeyCode::Esc | KeyCode::Char('q') => self.running = false,
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.follow = false;
-                self.state.select(Some((current + 1).min(last)));
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.follow = false;
-                self.state.select(Some(current.saturating_sub(1)));
-            }
+            KeyCode::Char('j') | KeyCode::Down => self.select_relative(1),
+            KeyCode::Char('k') | KeyCode::Up => self.select_relative(-1),
             KeyCode::Char('g') => {
                 self.follow = false;
-                self.state.select(Some(0));
+                if let Some(first) = self.calls.rows(&self.toggled).first() {
+                    self.state.select(Some(first.index));
+                }
             }
+            KeyCode::Char('h') => self.fold(true),
+            KeyCode::Char('l') => self.fold(false),
             KeyCode::Char('G') => self.follow = true,
             KeyCode::Char('f') => self.follow = !self.follow,
             KeyCode::Char('J') | KeyCode::PageDown => {
