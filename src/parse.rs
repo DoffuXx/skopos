@@ -152,6 +152,12 @@ pub struct Call {
     end: Option<DateTime<Utc>>,
 }
 
+#[derive(Default)]
+struct FilterCache {
+    key: (String, usize, usize),
+    hits: Vec<bool>,
+}
+
 // A run of this many finished calls of one tool folds into its first call.
 const RUN_MIN: usize = 3;
 // Only lookups group: a dozen reads are noise, but each shell command, edit or MCP call says something of its own.
@@ -169,6 +175,7 @@ pub struct Calls {
     pub agents: HashMap<String, AgentMeta>,
     // Narrows the list to the calls that match it; empty shows everything.
     pub filter: String,
+    filter_cache: std::cell::RefCell<FilterCache>,
     // What each subagent used, from the usage on its own lines.
     agent_usage: HashMap<String, Usage>,
 }
@@ -417,7 +424,8 @@ impl Calls {
         // A filter shows every match on its own, so nothing is grouped while one is active.
         let mut rows = self.all_rows(toggled, self.filter.is_empty());
         if !self.filter.is_empty() {
-            rows.retain(|r| self.matches_filter(r.index));
+            let hits = self.filter_hits();
+            rows.retain(|r| hits[r.index]);
         }
         rows
     }
@@ -438,10 +446,37 @@ impl Calls {
             ""
         };
         let haystack = format!("{} {} {state} {extra}", call.name, call.summary).to_lowercase();
-        self.filter
+        // `out:word` looks at what the call printed instead.
+        let printed = self
+            .filter
             .to_lowercase()
-            .split_whitespace()
-            .all(|w| haystack.contains(w))
+            .contains("out:")
+            .then(|| format!("{}\n{}", call.output, call.stderr).to_lowercase());
+        self.filter.to_lowercase().split_whitespace().all(|w| {
+            match (w.strip_prefix("out:"), &printed) {
+                (Some(word), Some(text)) => text.contains(word),
+                _ => haystack.contains(w),
+            }
+        })
+    }
+
+    // Which calls match the filter. Searching outputs is slow on a big session, so the answer is kept until the
+    // filter, the number of calls or the amount of output changes.
+    fn filter_hits(&self) -> Vec<bool> {
+        let size: usize = self
+            .list
+            .iter()
+            .map(|c| c.output.len() + c.stderr.len())
+            .sum();
+        let key = (self.filter.clone(), self.list.len(), size);
+        let mut cache = self.filter_cache.borrow_mut();
+        if cache.key != key {
+            cache.hits = (0..self.list.len())
+                .map(|i| self.matches_filter(i))
+                .collect();
+            cache.key = key;
+        }
+        cache.hits.clone()
     }
 
     fn all_rows(&self, toggled: &HashSet<String>, group: bool) -> Vec<RowInfo> {
@@ -1106,6 +1141,36 @@ mod tests {
         assert_eq!(c.list.len(), 1);
         assert_eq!(c.list[0].status, Status::Error);
         assert_eq!(c.list[0].output, "boom");
+    }
+
+    #[test]
+    fn out_words_search_what_a_call_printed() {
+        let mut c = Calls::default();
+        for (id, out) in [("a", "all good"), ("b", "ERROR: disk full"), ("c", "done")] {
+            c.feed(&format!(
+                r#"{{"type":"assistant","uuid":"u{id}","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"Bash","input":{{"command":"run {id}"}}}}]}}}}"#
+            ));
+            c.feed(&format!(
+                r#"{{"type":"user","uuid":"r{id}","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"{out}"}}]}}}}"#
+            ));
+        }
+        let toggled = HashSet::new();
+        let found = |c: &Calls| c.rows(&toggled).iter().map(|r| r.index).collect::<Vec<_>>();
+        c.filter = "out:disk".into();
+        assert_eq!(found(&c), [1]);
+        c.filter = "out:ERROR bash".into();
+        assert_eq!(found(&c), [1]);
+        c.filter = "disk".into();
+        assert!(
+            found(&c).is_empty(),
+            "plain words do not look at the output"
+        );
+        // New output changes the answer without the filter changing.
+        c.filter = "out:late".into();
+        assert!(found(&c).is_empty());
+        c.feed(r#"{"type":"assistant","uuid":"ud","message":{"content":[{"type":"tool_use","id":"d","name":"Bash","input":{"command":"run d"}}]}}"#);
+        c.feed(r#"{"type":"user","uuid":"rd","message":{"content":[{"type":"tool_result","tool_use_id":"d","content":"too late"}]}}"#);
+        assert_eq!(found(&c), [3]);
     }
 
     #[test]

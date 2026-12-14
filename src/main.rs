@@ -198,6 +198,12 @@ struct App {
     // Where the tab strip was last drawn, for clicks: its row and each tab's column range.
     tab_row: u16,
     tab_cells: Vec<(u16, u16)>,
+    // How many calls there were when the list last followed the newest, to count what arrived while paused.
+    followed_len: usize,
+    // Where each chat was left (the selected call), so coming back to its tab lands there.
+    left_at: HashMap<PathBuf, String>,
+    // The call to select once it has been read back in after a tab switch.
+    resume: Option<String>,
     tailer: Tailer,
     calls: Calls,
     state: ListState,
@@ -294,6 +300,9 @@ impl App {
             tabs,
             tab_row: 0,
             tab_cells: Vec::new(),
+            followed_len: 0,
+            left_at: HashMap::new(),
+            resume: None,
             tick: 0,
             toggled: HashSet::new(),
             list_offset: 0,
@@ -328,10 +337,24 @@ impl App {
             while let Ok((index, result)) = self.rx.try_recv() {
                 self.on_reply(index, result);
             }
+            // Back on a tab: wait for the call it was left on to be read in, then stay there.
+            if let Some(id) = &self.resume {
+                if let Some(index) = self.calls.list.iter().position(|c| c.id == *id) {
+                    self.go_to(index);
+                    self.resume = None;
+                } else if self.tailer.progress().is_none() {
+                    self.resume = None;
+                    self.follow = true;
+                }
+            }
             if self.follow
+                && self.resume.is_none()
                 && let Some(last) = self.calls.rows(&self.toggled).last()
             {
                 self.state.select(Some(last.index));
+            }
+            if self.follow {
+                self.followed_len = self.calls.list.len();
             }
             terminal.draw(|frame| self.render(frame))?;
             // While the file is still being read there is no waiting: the next chunk is due.
@@ -665,7 +688,8 @@ impl App {
             return;
         }
         if let Some(filter) = &self.filter_input {
-            let line = format!("filter › {filter}▏  enter keep · esc clear");
+            let line =
+                format!("filter › {filter}▏  enter keep · esc clear · out:word searches output");
             let style = style::tone(&self.look.theme, style::Tone::Key);
             frame.render_widget(Paragraph::new(line).style(style), footer);
             return;
@@ -736,7 +760,14 @@ impl App {
             );
             hints
         } else {
-            let follow = if self.follow { "follow" } else { "paused" };
+            let arrived = self.calls.list.len().saturating_sub(self.followed_len);
+            let follow = if self.follow {
+                "follow".to_string()
+            } else if arrived > 0 {
+                format!("paused · {arrived} new")
+            } else {
+                "paused".to_string()
+            };
             let mut hints: Vec<String> = [
                 "? help",
                 "j/k move",
@@ -749,7 +780,7 @@ impl App {
             .map(String::from)
             .into();
             hints.push(format!("{} rows", self.calls.list.len()));
-            hints.push(follow.to_string());
+            hints.push(follow);
             hints
         }
     }
@@ -1062,6 +1093,16 @@ impl App {
         if path == self.path {
             return;
         }
+        if let Some(id) = self
+            .state
+            .selected()
+            .and_then(|i| self.calls.list.get(i))
+            .map(|c| c.id.clone())
+            .filter(|_| !self.follow)
+        {
+            self.left_at.insert(self.path.clone(), id);
+        }
+        self.resume = self.left_at.get(&path).cloned();
         self.tailer = Tailer::new(path.clone());
         self.agents = AgentFiles::new(&path);
         self.toggled.clear();
@@ -1082,7 +1123,9 @@ impl App {
         self.query.clear();
         self.hit_row = None;
         self.hit_label.clear();
-        self.follow = true;
+        // A tab with a remembered place is not followed until that call has been read in.
+        self.follow = self.resume.is_none();
+        self.followed_len = 0;
     }
 
     // Steps through the chats newest to oldest: +1 is the next older one, -1 the next newer one.
