@@ -38,6 +38,9 @@ pub enum Outcome {
 }
 
 pub struct Picker {
+    // Where the popup and its list were last drawn, for mouse hit-testing.
+    popup: Rect,
+    list_area: Rect,
     entries: Vec<Entry>,
     query: String,
     selected: usize,
@@ -54,6 +57,8 @@ impl Picker {
             .collect();
         let selected = entries.iter().position(|e| e.path == current).unwrap_or(0);
         Self {
+            popup: Rect::default(),
+            list_area: Rect::default(),
             entries,
             query: String::new(),
             selected,
@@ -96,9 +101,30 @@ impl Picker {
         Outcome::Stay
     }
 
+    // A click on a chat opens it; a click outside the popup closes it.
+    pub fn click(&mut self, col: u16, row: u16) -> Outcome {
+        if !contains(self.popup, col, row) {
+            return Outcome::Close;
+        }
+        if contains(self.list_area, col, row) {
+            let index = self.state.offset() + usize::from(row - self.list_area.y);
+            if index < self.visible().len() {
+                self.selected = index;
+                return self.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            }
+        }
+        Outcome::Stay
+    }
+
+    pub fn scroll(&mut self, delta: isize) {
+        let last = self.visible().len().saturating_sub(1);
+        self.selected = self.selected.saturating_add_signed(delta).min(last);
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, look: &Look) {
         let t = &look.theme;
         let popup = centered(area, 110, 30);
+        self.popup = popup;
         frame.render_widget(Clear, popup);
         let visible = matching(&self.entries, &self.query);
         let title = format!(" chats · {}/{} ", visible.len(), self.entries.len());
@@ -144,6 +170,7 @@ impl Picker {
                 .bg(t.selection.color())
                 .add_modifier(Modifier::BOLD),
         );
+        self.list_area = list;
         frame.render_stateful_widget(list_widget, list, &mut self.state);
         if visible.is_empty() {
             frame.render_widget(
@@ -203,6 +230,10 @@ fn fit(text: &str, width: usize) -> String {
     }
     out.push('…');
     out
+}
+
+pub fn contains(rect: Rect, col: u16, row: u16) -> bool {
+    col >= rect.x && col < rect.x + rect.width && row >= rect.y && row < rect.y + rect.height
 }
 
 pub fn centered(area: Rect, max_width: u16, max_height: u16) -> Rect {

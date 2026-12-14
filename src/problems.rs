@@ -1,10 +1,10 @@
 use crate::{
     parse::{Call, Kind, Status},
-    picker::centered,
+    picker::{centered, contains},
     shape,
     ui::Look,
 };
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -96,6 +96,8 @@ fn detail(call: &Call) -> String {
 }
 
 pub struct Problems {
+    popup: Rect,
+    list_area: Rect,
     items: Vec<Problem>,
     selected: usize,
     state: ListState,
@@ -121,6 +123,8 @@ impl Problems {
             .and_then(|c| items.iter().position(|p| p.row >= c))
             .unwrap_or(0);
         Self {
+            popup: Rect::default(),
+            list_area: Rect::default(),
             items,
             selected,
             state: ListState::default(),
@@ -147,9 +151,29 @@ impl Problems {
         Outcome::Stay
     }
 
+    pub fn click(&mut self, col: u16, row: u16) -> Outcome {
+        if !contains(self.popup, col, row) {
+            return Outcome::Close;
+        }
+        if contains(self.list_area, col, row) {
+            let index = self.state.offset() + usize::from(row - self.list_area.y);
+            if index < self.items.len() {
+                self.selected = index;
+                return self.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            }
+        }
+        Outcome::Stay
+    }
+
+    pub fn scroll(&mut self, delta: isize) {
+        let last = self.items.len().saturating_sub(1);
+        self.selected = self.selected.saturating_add_signed(delta).min(last);
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, look: &Look) {
         let (t, icons) = (&look.theme, &look.icons);
         let popup = centered(area, 120, 24);
+        self.popup = popup;
         frame.render_widget(Clear, popup);
         let block = Block::bordered()
             .border_style(Style::new().fg(t.red.color()))
@@ -197,6 +221,7 @@ impl Problems {
                 .bg(t.selection.color())
                 .add_modifier(Modifier::BOLD),
         );
+        self.list_area = inner;
         frame.render_stateful_widget(list, inner, &mut self.state);
     }
 }

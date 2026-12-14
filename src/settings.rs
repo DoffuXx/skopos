@@ -16,6 +16,7 @@ pub struct Settings {
     pub swapped: Option<bool>,
     pub stacked: Option<bool>,
     pub flow: Option<bool>,
+    pub mouse: Option<bool>,
 }
 
 impl Settings {
@@ -66,6 +67,7 @@ mod tests {
             swapped: Some(true),
             stacked: Some(false),
             flow: Some(false),
+            mouse: Some(false),
         };
         let text = toml::to_string(&settings).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);

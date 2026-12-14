@@ -21,12 +21,18 @@ mod ui;
 use agents::AgentFiles;
 use ask::{Ask, Reply};
 use color_eyre::eyre::eyre;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::{
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    },
+    execute,
+};
 use help::Help;
 use highlight::Highlighter;
 use icons::Icons;
 use parse::{Call, Calls, Status};
-use picker::{Outcome, Picker};
+use picker::{Outcome, Picker, contains};
 use problems::Problems;
 use ratatui::{
     DefaultTerminal, Frame,
@@ -55,6 +61,9 @@ const SCROLL_STEP: u16 = 10;
 // Past this a line of text is too long to scan; the details view stops stretching on a wide terminal.
 const VIEW_MAX_WIDTH: u16 = 140;
 const TOAST_SECS: u64 = 3;
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+// A wheel notch scrolls the output pane this many rows.
+const WHEEL_ROWS: i16 = 3;
 // Terminals cap how much a clipboard escape may carry (often ~100 KB).
 const COPY_MAX_BYTES: usize = 90_000;
 // Only the end of a background log matters; this bounds the per-frame read.
@@ -62,6 +71,7 @@ const LIVE_TAIL_BYTES: u64 = 64 * 1024;
 
 const USAGE: &str = "usage: skopos [--plain] [--theme NAME|FILE] [SESSION.jsonl]
 
+  --no-mouse     leave the mouse to the terminal (text selection) instead of click and wheel support
   --plain        standard Unicode icons instead of Nerd Font glyphs (or SKOPOS_ICONS=plain)
   --theme X      a built-in (default, gruvbox, nord, dracula, tokyo-night, catppuccin, solarized-dark,
                  solarized-light, one-dark) or a TOML file (or SKOPOS_THEME); with neither,
@@ -72,6 +82,7 @@ With no session file, the newest transcript in ~/.claude/projects is followed.";
 struct Options {
     path: Option<PathBuf>,
     plain: bool,
+    no_mouse: bool,
     theme: Option<String>,
 }
 
@@ -79,6 +90,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
     let mut options = Options {
         path: None,
         plain: std::env::var("SKOPOS_ICONS").is_ok_and(|v| v == "plain"),
+        no_mouse: std::env::var("SKOPOS_MOUSE").is_ok_and(|v| v == "off"),
         theme: std::env::var("SKOPOS_THEME").ok().filter(|v| !v.is_empty()),
     };
     let mut args = args.into_iter();
@@ -86,6 +98,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
             "--plain" => options.plain = true,
+            "--no-mouse" => options.no_mouse = true,
             "--theme" => {
                 options.theme = Some(args.next().ok_or("--theme needs a value")?);
             }
@@ -128,12 +141,26 @@ fn main() -> color_eyre::Result<()> {
         .iter()
         .position(|name| Theme::builtin(name).as_ref() == Some(&theme));
     let terminal = ratatui::init();
+    let mouse = !options.no_mouse && settings.mouse.unwrap_or(true);
+    if mouse {
+        let _ = execute!(std::io::stdout(), EnableMouseCapture);
+    }
+    // ratatui restores the screen on a panic but knows nothing about the mouse; without this a crash leaves the
+    // terminal printing escape codes for every mouse move.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        previous(info);
+    }));
     let look = Look {
         icons,
         theme,
         flow: settings.flow.unwrap_or(true),
     };
-    let result = App::new(path, &settings, look, theme_index).run(terminal);
+    let mut app = App::new(path, &settings, look, theme_index);
+    app.mouse = mouse;
+    let result = app.run(terminal);
+    let _ = execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }
@@ -190,6 +217,11 @@ struct App {
     toggled: HashSet<String>,
     // First list row on screen, kept between frames so scrolling is stable.
     list_offset: usize,
+    // Mouse capture on or off, where the panes were last drawn (for hit-testing), and the last click for double-click.
+    mouse: bool,
+    list_area: Rect,
+    output_area: Rect,
+    last_click: Option<(Instant, usize)>,
     theme_index: Option<usize>,
     // Share of the screen the command list takes, whether the sides are swapped, and whether the panes stack.
     split: u16,
@@ -232,6 +264,10 @@ impl App {
             help: None,
             toggled: HashSet::new(),
             list_offset: 0,
+            mouse: false,
+            list_area: Rect::default(),
+            output_area: Rect::default(),
+            last_click: None,
             theme_index,
             split: settings.split(),
             swapped: settings.swapped.unwrap_or(false),
@@ -265,12 +301,13 @@ impl App {
                 self.state.select(Some(last.index));
             }
             terminal.draw(|frame| self.render(frame))?;
-            if event::poll(Duration::from_millis(250))?
-                && let Event::Key(key) = event::read()?
-                // Press only; release events would double every keystroke.
-                && key.kind == KeyEventKind::Press
-            {
-                self.on_key(key);
+            if event::poll(Duration::from_millis(250))? {
+                match event::read()? {
+                    // Press only; release events would double every keystroke.
+                    Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key),
+                    Event::Mouse(mouse) if self.mouse => self.on_mouse(mouse),
+                    _ => {}
+                }
             }
         }
         Ok(())
@@ -366,6 +403,16 @@ impl App {
             .with_selected(at);
         frame.render_stateful_widget(list, left, &mut shown);
         self.list_offset = shown.offset();
+        self.list_area = left;
+        self.output_area = right;
+        scrollbar(
+            frame,
+            left,
+            rows.len(),
+            usize::from(left.height.saturating_sub(2)),
+            self.list_offset,
+            &self.look,
+        );
 
         // A new selection starts at the top of its output.
         let selected = self.state.selected();
@@ -395,11 +442,20 @@ impl App {
         } else {
             self.scroll.min(max_scroll)
         };
+        let total = detail.lines.len();
         frame.render_widget(
             Paragraph::new(detail)
                 .block(self.framed(" skopos · output ".into()))
                 .scroll((self.scroll, 0)),
             right,
+        );
+        scrollbar(
+            frame,
+            right,
+            total,
+            usize::from(right.height.saturating_sub(2)),
+            usize::from(self.scroll),
+            &self.look,
         );
     }
 
@@ -438,11 +494,20 @@ impl App {
         }
         rows::mark(&mut text, &self.query);
         self.view_scroll = self.view_scroll.min(overflow(&text, area));
+        let total = text.lines.len();
         frame.render_widget(
             Paragraph::new(text)
                 .block(self.framed(title))
                 .scroll((self.view_scroll, 0)),
             area,
+        );
+        scrollbar(
+            frame,
+            area,
+            total,
+            usize::from(area.height.saturating_sub(2)),
+            usize::from(self.view_scroll),
+            &self.look,
         );
     }
 
@@ -678,6 +743,7 @@ impl App {
             KeyCode::BackTab => self.step_session(-1),
             KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Char('v') => self.toggle_flow(),
+            KeyCode::Char('m') => self.toggle_mouse(),
             _ => return false,
         }
         true
@@ -834,8 +900,122 @@ impl App {
             swapped: Some(self.swapped),
             stacked: Some(self.stacked),
             flow: Some(self.look.flow),
+            mouse: Some(self.mouse),
         }
         .save();
+    }
+
+    fn open_details(&mut self) {
+        // New rows must not swap the call out from under an open view.
+        self.follow = false;
+        self.view_scroll = 0;
+        self.query.clear();
+        self.hit_row = None;
+        self.hit_label.clear();
+        self.view_open = true;
+    }
+
+    // Mouse capture trades the terminal's own text selection for click and wheel support, so it can be switched off.
+    fn toggle_mouse(&mut self) {
+        self.mouse = !self.mouse;
+        let _ = if self.mouse {
+            execute!(std::io::stdout(), EnableMouseCapture)
+        } else {
+            execute!(std::io::stdout(), DisableMouseCapture)
+        };
+        let message = if self.mouse {
+            "mouse on: click and wheel work"
+        } else {
+            "mouse off: the terminal can select text"
+        };
+        self.toast = Some((message.into(), Instant::now()));
+        self.save_settings();
+    }
+
+    fn on_mouse(&mut self, mouse: MouseEvent) {
+        let (col, row) = (mouse.column, mouse.row);
+        let wheel: isize = match mouse.kind {
+            MouseEventKind::ScrollDown => 1,
+            MouseEventKind::ScrollUp => -1,
+            _ => 0,
+        };
+        let click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        if let Some(help) = self.help.as_mut() {
+            if wheel != 0 {
+                help.scroll_by(WHEEL_ROWS * wheel as i16);
+            } else if click && !help.contains(col, row) {
+                self.help = None;
+            }
+            return;
+        }
+        if let Some(picker) = self.picker.as_mut() {
+            if wheel != 0 {
+                picker.scroll(wheel);
+            } else if click {
+                match picker.click(col, row) {
+                    Outcome::Close => self.picker = None,
+                    Outcome::Open(path) => {
+                        self.picker = None;
+                        self.switch_to(path);
+                    }
+                    Outcome::Stay => {}
+                }
+            }
+            return;
+        }
+        if let Some(problems) = self.problems.as_mut() {
+            if wheel != 0 {
+                problems.scroll(wheel);
+            } else if click {
+                match problems.click(col, row) {
+                    problems::Outcome::Close => self.problems = None,
+                    problems::Outcome::Go(row) => {
+                        self.problems = None;
+                        self.go_to(row);
+                    }
+                    problems::Outcome::Stay => {}
+                }
+            }
+            return;
+        }
+        if self.input.is_some() || self.search_input.is_some() {
+            return;
+        }
+        if self.view_open {
+            self.view_scroll = self
+                .view_scroll
+                .saturating_add_signed(WHEEL_ROWS * wheel as i16);
+        } else if wheel != 0 {
+            if contains(self.list_area, col, row) {
+                self.select_relative(wheel);
+            } else if contains(self.output_area, col, row) {
+                self.pin = false;
+                self.scroll = self.scroll.saturating_add_signed(WHEEL_ROWS * wheel as i16);
+            }
+        } else if click && contains(self.list_area, col, row) {
+            self.click_row(row);
+        }
+    }
+
+    // A click selects the row under the pointer; clicking the same row again quickly opens its details.
+    fn click_row(&mut self, row: u16) {
+        let inner = self.list_area.inner(Margin::new(1, 1));
+        if row < inner.y {
+            return;
+        }
+        let rows = self.calls.rows(&self.toggled);
+        let Some(info) = rows.get(self.list_offset + usize::from(row - inner.y)) else {
+            return;
+        };
+        let double = self
+            .last_click
+            .is_some_and(|(at, index)| index == info.index && at.elapsed() < DOUBLE_CLICK);
+        self.follow = false;
+        self.state.select(Some(info.index));
+        self.last_click = Some((Instant::now(), info.index));
+        if double {
+            self.open_details();
+        }
     }
 
     // Flow view on: pipelines as a rail and CI logs with a step strip. Off: the plain command and cleaned log.
@@ -994,18 +1174,35 @@ impl App {
                 self.stacked = !self.stacked;
                 self.save_settings();
             }
-            KeyCode::Enter if self.state.selected().is_some() => {
-                // New rows must not swap the call out from under an open view.
-                self.follow = false;
-                self.view_scroll = 0;
-                self.query.clear();
-                self.hit_row = None;
-                self.hit_label.clear();
-                self.view_open = true;
-            }
+            KeyCode::Enter if self.state.selected().is_some() => self.open_details(),
             _ => {}
         }
     }
+}
+
+// A thin bar on the pane's right border, shown only when there is more than fits.
+fn scrollbar(
+    frame: &mut Frame,
+    area: Rect,
+    total: usize,
+    viewport: usize,
+    position: usize,
+    look: &Look,
+) {
+    if total <= viewport {
+        return;
+    }
+    let scrollable = total - viewport;
+    let mut state = ScrollbarState::new(scrollable)
+        .viewport_content_length(viewport)
+        .position(position.min(scrollable));
+    let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(None)
+        .end_symbol(None)
+        .track_symbol(None)
+        .thumb_symbol("┃")
+        .style(Style::new().fg(look.theme.aqua.color()));
+    frame.render_stateful_widget(bar, area.inner(Margin::new(0, 1)), &mut state);
 }
 
 fn live_output(call: &Call) -> Option<LiveOutput> {

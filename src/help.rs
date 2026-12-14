@@ -62,11 +62,15 @@ const KEY_WIDTH: usize = 22;
 
 pub struct Help {
     scroll: u16,
+    popup: Rect,
 }
 
 impl Help {
     pub fn new() -> Self {
-        Self { scroll: 0 }
+        Self {
+            scroll: 0,
+            popup: Rect::default(),
+        }
     }
 
     // True when the help should close.
@@ -83,8 +87,12 @@ impl Help {
         false
     }
 
-    pub fn scroll_by(&mut self, delta: i32) {
-        self.scroll = self.scroll.saturating_add_signed(delta as i16);
+    pub fn scroll_by(&mut self, delta: i16) {
+        self.scroll = self.scroll.saturating_add_signed(delta);
+    }
+
+    pub fn contains(&self, col: u16, row: u16) -> bool {
+        crate::picker::contains(self.popup, col, row)
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, look: &Look) {
@@ -109,6 +117,7 @@ impl Help {
             }
         }
         let popup = centered(area, 84, lines.len() as u16 + 2);
+        self.popup = popup;
         frame.render_widget(Clear, popup);
         let block = Block::bordered()
             .border_style(Style::new().fg(t.aqua.color()))
