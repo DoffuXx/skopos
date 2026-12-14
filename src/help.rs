@@ -1,11 +1,13 @@
-use crate::{picker::centered, ui::Look};
+use crate::{
+    style::{self, Tone, centered},
+    ui::Look,
+};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
 };
 
 const SECTIONS: &[(&str, &[(&str, &str)])] = &[
@@ -121,16 +123,10 @@ impl Help {
             if !lines.is_empty() {
                 lines.push(Line::raw(""));
             }
-            lines.push(Line::styled(
-                title.to_string(),
-                Style::new().fg(t.aqua.color()).add_modifier(Modifier::BOLD),
-            ));
+            lines.push(Line::styled(title.to_string(), style::heading(t)));
             for (key, what) in *keys {
                 lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("  {key:<KEY_WIDTH$}"),
-                        Style::new().fg(t.yellow.color()),
-                    ),
+                    Span::styled(format!("  {key:<KEY_WIDTH$}"), style::tone(t, Tone::Key)),
                     Span::raw(what.to_string()),
                 ]));
             }
@@ -138,10 +134,7 @@ impl Help {
         let popup = centered(area, 84, lines.len() as u16 + 2);
         self.popup = popup;
         frame.render_widget(Clear, popup);
-        let block = Block::bordered()
-            .border_style(Style::new().fg(t.aqua.color()))
-            .title(title)
-            .title_bottom(" j/k scroll · esc close ");
+        let block = style::popup(t, title, Tone::Accent, "j/k scroll · esc close");
         let inner = block.inner(popup);
         // Scrolling stops when the last line is in view.
         let max = (lines.len() as u16).saturating_sub(inner.height);

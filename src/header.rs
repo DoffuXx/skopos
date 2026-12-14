@@ -1,6 +1,7 @@
 use crate::{
     cost::dollars,
     parse::{Calls, Kind, Status},
+    style::{self, Tone},
     ui::Look,
 };
 use chrono::Utc;
@@ -18,7 +19,7 @@ const LIVE_SECS: i64 = 15 * 60;
 pub fn line(calls: &Calls, look: &Look, width: usize, tick: usize) -> Line<'static> {
     let (t, icons) = (&look.theme, &look.icons);
     let meta = &calls.meta;
-    let sep = Span::styled("  │  ", Style::new().fg(t.dim.color()));
+    let sep = Span::styled(style::BAR, Style::new().fg(t.dim.color()));
     let mut left: Vec<Vec<Span<'static>>> = Vec::new();
 
     if let Some((total, floor)) = calls.cost() {
@@ -36,22 +37,30 @@ pub fn line(calls: &Calls, look: &Look, width: usize, tick: usize) -> Line<'stat
     if let Some(model) = &meta.model {
         left.push(vec![Span::styled(
             format!("{}{model}", icons.model),
-            Style::new().fg(t.aqua.color()),
+            style::tone(t, Tone::Accent),
         )]);
     }
 
     let right = now(calls, look, tick);
     let right_width = right.as_ref().map_or(0, |s| s.width() + 2);
+    // A small badge anchors the strip; on a very narrow terminal it makes way for the figures.
+    let brand = Span::styled(" skopos ", style::badge(t));
     let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
-    let mut used = 1;
+    if width >= 60 {
+        spans.push(brand);
+        spans.push(Span::raw("  "));
+    }
+    let mut used: usize = spans.iter().map(|s| s.width()).sum();
+    let mut placed = false;
     for part in left {
         let w: usize = part.iter().map(|s| s.width()).sum::<usize>() + sep.width();
         if used + w + right_width > width {
             break;
         }
-        if used > 1 {
+        if placed {
             spans.push(sep.clone());
         }
+        placed = true;
         spans.extend(part);
         used = spans.iter().map(|s| s.width()).sum();
     }
@@ -79,11 +88,9 @@ pub fn tabs(
         let text = format!(" {} {name} ", i + 1);
         let width = text.chars().count() as u16;
         let style = if Some(i) == active {
-            Style::new()
-                .bg(t.selection.color())
-                .add_modifier(Modifier::BOLD)
+            style::selected(t)
         } else {
-            Style::new().add_modifier(Modifier::DIM)
+            style::muted()
         };
         spans.push(Span::styled(text, style));
         spans.push(Span::raw(" "));
@@ -105,13 +112,13 @@ fn cache(calls: &Calls, look: &Look) -> Option<Span<'static>> {
     let t = &look.theme;
     let left = ttl - age;
     let (text, color) = match left {
-        l if l <= 0 => ("cold".to_string(), t.red),
-        l if l < 300 => (format!("{}m", l / 60 + 1), t.yellow),
-        l => (format!("{}m", l / 60), t.dim),
+        l if l <= 0 => ("cold".to_string(), Tone::Error),
+        l if l < 300 => (format!("{}m", l / 60 + 1), Tone::Warn),
+        l => (format!("{}m", l / 60), Tone::Accent),
     };
     Some(Span::styled(
         format!("{}{text}", look.icons.cache),
-        Style::new().fg(color.color()),
+        style::tone(t, color),
     ))
 }
 
@@ -134,7 +141,7 @@ fn now(calls: &Calls, look: &Look, tick: usize) -> Option<Span<'static>> {
             call.display_name(),
             call.elapsed_label()
         ),
-        Style::new().fg(look.theme.aqua.color()),
+        style::tone(&look.theme, Tone::Accent),
     ))
 }
 

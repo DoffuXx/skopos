@@ -6,6 +6,7 @@ mod header;
 mod help;
 mod highlight;
 mod icons;
+mod json;
 mod mask;
 mod md;
 mod palette;
@@ -17,6 +18,7 @@ mod rows;
 mod settings;
 mod shape;
 mod stats;
+mod style;
 mod tail;
 mod theme;
 mod ui;
@@ -41,7 +43,7 @@ use problems::Problems;
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Direction, Layout, Margin, Rect},
-    style::{Modifier, Style, Stylize},
+    style::{Style, Stylize},
     text::Text,
     widgets::{
         Block, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation,
@@ -388,9 +390,7 @@ impl App {
     }
 
     fn framed(&self, title: String) -> Block<'static> {
-        Block::bordered()
-            .border_style(Style::new().fg(self.look.theme.dim.color()))
-            .title(title.bold())
+        style::panel(&self.look.theme, title)
     }
 
     fn render_panes(&mut self, frame: &mut Frame, main: Rect) {
@@ -440,11 +440,9 @@ impl App {
             " {}{flagged} ",
             self.calls.meta.title.as_deref().unwrap_or("commands")
         );
-        let list = List::new(items).block(self.framed(title)).highlight_style(
-            Style::new()
-                .bg(self.look.theme.selection.color())
-                .add_modifier(Modifier::BOLD),
-        );
+        let list = List::new(items)
+            .block(self.framed(title))
+            .highlight_style(style::selected(&self.look.theme));
         // The display position of the selection; `self.state` holds the call index, which is not the same
         // once subagent calls are nested or folded.
         let at = self
@@ -486,7 +484,7 @@ impl App {
                     && call.status != Status::Running
                     && !agent.is_some_and(|a| a.running);
                 let key = (selected.unwrap_or(0), call.output.len(), right.width);
-                let width = usize::from(right.width.saturating_sub(2));
+                let width = usize::from(right.width.saturating_sub(4));
                 cached(&mut self.cache, key, cacheable, || {
                     rows::wrap(
                         detail_text(call, live, &self.hl, &self.look, width, agent),
@@ -538,7 +536,7 @@ impl App {
         let cacheable =
             live.is_none() && call.status != Status::Running && !agent.is_some_and(|a| a.running);
         let key = (index, call.output.len(), area.width);
-        let width = usize::from(area.width.saturating_sub(2));
+        let width = usize::from(area.width.saturating_sub(4));
         let mut text = cached(&mut self.view_cache, key, cacheable, || {
             rows::wrap(
                 view_text(call, live, &self.hl, &self.look, width, agent),
@@ -613,7 +611,7 @@ impl App {
     fn render_footer(&self, frame: &mut Frame, footer: Rect) {
         if let Some(search) = &self.search_input {
             let line = format!("search › {search}▏  enter find · esc cancel");
-            let style = Style::new().fg(self.look.theme.yellow.color());
+            let style = style::tone(&self.look.theme, style::Tone::Key);
             frame.render_widget(Paragraph::new(line).style(style), footer);
             return;
         }
@@ -622,7 +620,7 @@ impl App {
             let line = format!(
                 "ask Claude (sends this call's command and output) › {input}▏  enter send · esc cancel"
             );
-            let style = Style::new().fg(self.look.theme.yellow.color());
+            let style = style::tone(&self.look.theme, style::Tone::Key);
             frame.render_widget(Paragraph::new(line).style(style), footer);
             return;
         }
@@ -637,16 +635,22 @@ impl App {
         ])
         .areas(footer);
         if let Some((message, _)) = toast {
-            let style = Style::new().fg(self.look.theme.yellow.color());
+            let style = style::tone(&self.look.theme, style::Tone::Key);
             frame.render_widget(Paragraph::new(message.clone()).style(style), left_area);
         } else {
             let hints = fit_words(
                 &self.hints(),
                 usize::from(left_area.width).saturating_sub(1),
             );
-            frame.render_widget(Paragraph::new(hints).dim(), left_area);
+            frame.render_widget(
+                Paragraph::new(style::hints(&self.look.theme, &hints)),
+                left_area,
+            );
         }
-        frame.render_widget(Paragraph::new(right).dim().right_aligned(), right_area);
+        frame.render_widget(
+            Paragraph::new(right).style(style::muted()).right_aligned(),
+            right_area,
+        );
     }
 
     // The keys worth showing right now, most important first; the footer drops whole items from the end when

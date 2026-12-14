@@ -1,0 +1,140 @@
+// Design tokens: every surface (panes, popups, header, tabs, footer, overlays) draws from these, so the look
+// changes in one place and nothing invents its own colors, borders or spacing.
+use crate::theme::Theme;
+use ratatui::{
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Padding},
+};
+
+// Spacing: columns of padding inside every frame, and the separators between inline pieces.
+pub const PAD_X: u16 = 1;
+pub const DOT: &str = " · ";
+pub const BAR: &str = "  │  ";
+
+// What a color means, never which color it is.
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Accent,
+    Key,
+    Ok,
+    Warn,
+    Error,
+}
+
+pub fn tone(t: &Theme, tone: Tone) -> Style {
+    let color = match tone {
+        Tone::Accent => t.aqua,
+        Tone::Key => t.yellow,
+        Tone::Ok => t.green,
+        Tone::Warn => t.orange,
+        Tone::Error => t.red,
+    };
+    Style::new().fg(color.color())
+}
+
+pub fn muted() -> Style {
+    Style::new().add_modifier(Modifier::DIM)
+}
+
+pub fn strong() -> Style {
+    Style::new().add_modifier(Modifier::BOLD)
+}
+
+// Section headings inside a panel or popup.
+pub fn heading(t: &Theme) -> Style {
+    tone(t, Tone::Accent).add_modifier(Modifier::BOLD)
+}
+
+// The highlighted row of a list, and the shown tab.
+pub fn selected(t: &Theme) -> Style {
+    Style::new()
+        .bg(t.selection.color())
+        .add_modifier(Modifier::BOLD)
+}
+
+// A small filled label, like the app name in the header.
+pub fn badge(t: &Theme) -> Style {
+    Style::new()
+        .bg(t.aqua.color())
+        .fg(t.bg.map_or(Color::Black, |c| c.color()))
+        .add_modifier(Modifier::BOLD)
+}
+
+// A thin divider as wide as the text above it.
+pub fn rule(t: &Theme, width: usize) -> Line<'static> {
+    Line::styled("─".repeat(width), Style::new().fg(t.dim.color()))
+}
+
+// The frame of a pane: rounded, quiet, with room for the text.
+pub fn panel(t: &Theme, title: impl Into<String>) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .padding(Padding::horizontal(PAD_X))
+        .border_style(Style::new().fg(t.dim.color()))
+        .title(Span::styled(title.into(), strong()))
+}
+
+// The frame of a popup: the same shape as a panel, its border in the tone of what it holds, and its keys on the bottom edge.
+pub fn popup(t: &Theme, title: impl Into<String>, tone_of: Tone, keys: &str) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .padding(Padding::horizontal(PAD_X))
+        .border_style(tone(t, tone_of))
+        .title(Span::styled(title.into(), strong()))
+        .title_bottom(hints(t, keys))
+}
+
+// "key meaning · key meaning": each key in color, its meaning dim. Counts and states ("14 rows", "follow") stay dim.
+pub fn hints(t: &Theme, text: &str) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    for (i, item) in text.split(DOT).enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(DOT, muted()));
+        }
+        match item.split_once(' ') {
+            Some((key, rest)) if !key.starts_with(|c: char| c.is_ascii_digit()) => {
+                spans.push(Span::styled(key.to_string(), tone(t, Tone::Key)));
+                spans.push(Span::styled(format!(" {rest}"), muted()));
+            }
+            _ => spans.push(Span::styled(item.to_string(), muted())),
+        }
+    }
+    spans.push(Span::raw(" "));
+    Line::from(spans)
+}
+
+// A centered popup of at most `max_width` x `max_height` inside `area`.
+pub fn centered(area: Rect, max_width: u16, max_height: u16) -> Rect {
+    let width = area.width.saturating_sub(4).min(max_width);
+    let height = area.height.saturating_sub(2).min(max_height);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+// How a piece of JSON is drawn.
+#[derive(Clone, Copy)]
+pub enum Syntax {
+    Key,
+    Str,
+    Num,
+    Literal,
+    Punct,
+    Guide,
+}
+
+pub fn syntax(t: &Theme, kind: Syntax) -> Style {
+    let color = match kind {
+        Syntax::Key => t.aqua,
+        Syntax::Str => t.green,
+        Syntax::Num => t.orange,
+        Syntax::Literal => t.purple,
+        Syntax::Punct | Syntax::Guide => t.dim,
+    };
+    Style::new().fg(color.color())
+}

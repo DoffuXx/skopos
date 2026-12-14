@@ -112,7 +112,7 @@ fn shaped(
     if call.name.starts_with("mcp__") && looks_markdown(head) {
         return md::render(head, width, hl, look);
     }
-    if let Some(lines) = json_lines(full, hl, look, width) {
+    if let Some(lines) = json_lines(full, look, width) {
         return lines;
     }
     if call.name == "Bash" {
@@ -243,12 +243,7 @@ fn split_gutter(line: &str) -> (&str, &str) {
 
 // ---- JSON ----
 
-fn json_lines(
-    text: &str,
-    hl: &Highlighter,
-    look: &Look,
-    width: usize,
-) -> Option<Vec<Line<'static>>> {
+fn json_lines(text: &str, look: &Look, width: usize) -> Option<Vec<Line<'static>>> {
     let trimmed = text.trim();
     if !matches!(trimmed.chars().next(), Some('{' | '[')) || trimmed.len() > MAX_JSON_BYTES {
         return None;
@@ -264,15 +259,7 @@ fn json_lines(
         }
         return Some(lines);
     }
-    // A short value reads better on one line than pretty-printed over many.
-    let compact = serde_json::to_string(&value).ok()?;
-    let text = if compact.chars().count() <= width.saturating_sub(4) {
-        compact
-    } else {
-        serde_json::to_string_pretty(&value).ok()?
-    };
-    let syntax = hl.by_extension("json")?;
-    Some(hl.lines(&(text + "\n"), syntax))
+    Some(crate::json::lines(&value, look, width))
 }
 
 // An array of objects (database rows, API lists) reads as a table: header, rows, numbers right-aligned.
@@ -592,7 +579,6 @@ mod tests {
         let hl = Highlighter::new(&look.theme);
         let rows = json_lines(
             r#"[{"role":"Manager","users":29},{"role":"General","users":13}]"#,
-            &hl,
             &look,
             80,
         )
@@ -602,24 +588,23 @@ mod tests {
         assert_eq!(lines[3], "│ Manager │    29 │");
         let object = json_lines(
             r#"{"a":{"b":[1,2,3],"c":"a fairly long string value to force pretty printing"}}"#,
-            &hl,
             &look,
             40,
         )
         .unwrap();
         assert!(text(&object).len() > 3, "long objects are pretty-printed");
         assert_eq!(
-            text(&json_lines("[1,2,3]", &hl, &look, 80).unwrap()),
-            ["[1,2,3]"]
+            text(&json_lines("[1,2,3]", &look, 80).unwrap()),
+            ["[1, 2, 3]"]
         );
-        assert!(json_lines("not json {", &hl, &look, 80).is_none());
+        assert!(json_lines("not json {", &look, 80).is_none());
     }
 
     #[test]
     fn table_columns_keep_the_original_key_order() {
         let look = look(Theme::default());
         let hl = Highlighter::new(&look.theme);
-        let rows = json_lines(r#"[{"zeta":1,"alpha":"x"}]"#, &hl, &look, 80).unwrap();
+        let rows = json_lines(r#"[{"zeta":1,"alpha":"x"}]"#, &look, 80).unwrap();
         assert_eq!(text(&rows)[1], "│ zeta │ alpha │");
     }
 

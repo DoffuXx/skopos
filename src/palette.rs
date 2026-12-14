@@ -1,11 +1,13 @@
-use crate::{picker::centered, ui::Look};
+use crate::{
+    style::{self, Tone, centered},
+    ui::Look,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{Clear, List, ListItem, ListState, Paragraph},
 };
 
 // What the palette can run: a label and the key that does it.
@@ -85,23 +87,25 @@ impl Palette {
         let found = self.matching();
         let popup = centered(area, 56, found.len() as u16 + 4);
         frame.render_widget(Clear, popup);
-        let block = Block::bordered()
-            .border_style(Style::new().fg(t.aqua.color()))
-            .title(" commands ")
-            .title_bottom(" type to filter · enter run · esc close ");
+        let block = style::popup(
+            t,
+            " commands ",
+            Tone::Accent,
+            "type filter · enter run · esc close",
+        );
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
         let [input, list] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
         frame.render_widget(
-            Paragraph::new(format!(": {}▏", self.query)).style(Style::new().fg(t.yellow.color())),
+            Paragraph::new(format!(": {}▏", self.query)).style(style::tone(t, Tone::Key)),
             input,
         );
         let items: Vec<ListItem> = found
             .iter()
             .map(|(label, key)| {
                 ListItem::new(Line::from(vec![
-                    Span::styled(format!(" {key:<3}"), Style::new().fg(t.yellow.color())),
+                    Span::styled(format!(" {key:<3}"), style::tone(t, Tone::Key)),
                     Span::raw(label.to_string()),
                 ]))
             })
@@ -109,11 +113,7 @@ impl Palette {
         let mut state = ListState::default();
         state.select((!items.is_empty()).then_some(self.selected.min(items.len() - 1)));
         frame.render_stateful_widget(
-            List::new(items).highlight_style(
-                Style::new()
-                    .bg(t.selection.color())
-                    .add_modifier(Modifier::BOLD),
-            ),
+            List::new(items).highlight_style(style::selected(t)),
             list,
             &mut state,
         );

@@ -284,7 +284,7 @@ pub fn detail_text(
                 fg(t.aqua),
             ),
         ]),
-        Line::raw(""),
+        crate::style::rule(t, width),
     ];
     if let Some(info) = agent {
         lines.extend(agent_header(info, look, width));
@@ -382,10 +382,15 @@ pub fn view_text(
     lines.push(Line::raw(""));
     // The first two lines are the header and a blank; the metadata above already says the same.
     lines.extend(body.lines.into_iter().skip(2));
-    if let Some(syntax) = hl.by_extension("json") {
-        lines.push(Line::raw(""));
-        lines.push(Line::from("── raw input ──").dim());
-        lines.extend(hl.lines(&call.raw_input, syntax));
+    lines.push(Line::raw(""));
+    lines.push(Line::from("── raw input ──").dim());
+    match serde_json::from_str(&call.raw_input) {
+        Ok(value) => lines.extend(crate::json::lines(&value, look, width)),
+        Err(_) => {
+            if let Some(syntax) = hl.by_extension("json") {
+                lines.extend(hl.lines(&call.raw_input, syntax));
+            }
+        }
     }
     Text::from(lines)
 }
@@ -470,6 +475,11 @@ fn input_lines(call: &Call, hl: &Highlighter, look: &Look, width: usize) -> Vec<
         && let Some(pieces) = pipeline::flow(&call.input, width.saturating_sub(2))
     {
         return flow::rail(&pieces, call, hl, look);
+    }
+    if matches!(call.input_lang, "" | "json")
+        && let Ok(value) = serde_json::from_str(&call.input)
+    {
+        return crate::json::lines(&value, look, width);
     }
     let lang = if call.input_lang.is_empty() {
         "json"

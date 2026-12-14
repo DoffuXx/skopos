@@ -1,4 +1,5 @@
 use crate::{
+    style::{self, Tone, centered},
     tail::{self, Session},
     ui::Look,
 };
@@ -6,9 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{Clear, List, ListItem, ListState, Paragraph},
 };
 use std::{
     path::{Path, PathBuf},
@@ -128,17 +128,18 @@ impl Picker {
         frame.render_widget(Clear, popup);
         let visible = matching(&self.entries, &self.query);
         let title = format!(" chats · {}/{} ", visible.len(), self.entries.len());
-        let block = Block::bordered()
-            .border_style(Style::new().fg(t.aqua.color()))
-            .title(title)
-            .title_bottom(" type to search · ↑/↓ move · enter open · esc close ");
+        let block = style::popup(
+            t,
+            title,
+            Tone::Accent,
+            "type filter · ↑/↓ move · enter open · esc close",
+        );
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
         let [input, list] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
         frame.render_widget(
-            Paragraph::new(format!("search › {}▏", self.query))
-                .style(Style::new().fg(t.yellow.color())),
+            Paragraph::new(format!("search › {}▏", self.query)).style(style::tone(t, Tone::Key)),
             input,
         );
 
@@ -149,14 +150,11 @@ impl Picker {
             .map(|e| {
                 let marker = if e.path == self.current { "● " } else { "  " };
                 ListItem::new(Line::from(vec![
-                    Span::styled(marker, Style::new().fg(t.green.color())),
-                    Span::styled(
-                        format!("{:>AGE_WIDTH$} ", e.age),
-                        Style::new().add_modifier(Modifier::DIM),
-                    ),
+                    Span::styled(marker, style::tone(t, Tone::Ok)),
+                    Span::styled(format!("{:>AGE_WIDTH$} ", e.age), style::muted()),
                     Span::styled(
                         format!("{} ", fit(&e.project, PROJECT_WIDTH)),
-                        Style::new().fg(t.aqua.color()),
+                        style::tone(t, Tone::Accent),
                     ),
                     Span::raw(fit(&e.label, label_width)),
                 ]))
@@ -165,16 +163,12 @@ impl Picker {
         self.selected = self.selected.min(items.len().saturating_sub(1));
         self.state
             .select((!items.is_empty()).then_some(self.selected));
-        let list_widget = List::new(items).highlight_style(
-            Style::new()
-                .bg(t.selection.color())
-                .add_modifier(Modifier::BOLD),
-        );
+        let list_widget = List::new(items).highlight_style(style::selected(t));
         self.list_area = list;
         frame.render_stateful_widget(list_widget, list, &mut self.state);
         if visible.is_empty() {
             frame.render_widget(
-                Paragraph::new("no chat matches").style(Style::new().add_modifier(Modifier::DIM)),
+                Paragraph::new("no chat matches").style(style::muted()),
                 list,
             );
         }
@@ -234,17 +228,6 @@ fn fit(text: &str, width: usize) -> String {
 
 pub fn contains(rect: Rect, col: u16, row: u16) -> bool {
     col >= rect.x && col < rect.x + rect.width && row >= rect.y && row < rect.y + rect.height
-}
-
-pub fn centered(area: Rect, max_width: u16, max_height: u16) -> Rect {
-    let width = area.width.saturating_sub(4).min(max_width);
-    let height = area.height.saturating_sub(2).min(max_height);
-    Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
-        width,
-        height,
-    }
 }
 
 #[cfg(test)]

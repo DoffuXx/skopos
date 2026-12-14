@@ -136,6 +136,22 @@ Found 2 stale examples in docs/checkout.md: …
 
 A background agent has no result yet, so it is attached to the latest Agent, Task or Skill call that began before the agent's first call, as a best guess that the exact link replaces once the result arrives. An agent that started before any such call is listed at the end instead.
 
+## JSON
+
+JSON results and tool inputs draw as a tree rather than a wall of braces: a guide per nesting level, short objects folded onto one line, long strings wrapped under their key, and a string's own line breaks shown as real lines marked `↵`:
+
+```
+{
+│ "id": "ord_1042",
+│ "customer": {"name": "Dana Lee", "tags": ["vip", "beta"]},
+│ "note": "Customer asked for a gift receipt.↵
+│  Please ship before the holidays and include the code
+│  from the newsletter."
+}
+```
+
+An array of objects (database rows, API lists) is still a table.
+
 ## Tokens and cost
 
 The footer shows what the chat has used so far, subagents included: `↑528.4k ↓289.1k ⚡42.7M`. `↑` is new input plus cache writes, `↓` is output and `⚡` is cache reads. Each prompt row and its details show what that turn used, `u` jumps to the heaviest turn, and `i` opens the session stats.

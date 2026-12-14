@@ -1,16 +1,18 @@
-use crate::{cost::short_count, parse::Calls, ui::Look};
-use ratatui::{
-    style::{Modifier, Style},
-    text::{Line, Span},
+use crate::{
+    cost::short_count,
+    parse::Calls,
+    style::{self, Tone},
+    ui::Look,
 };
+use ratatui::text::{Line, Span};
 
 const TOP_TURNS: usize = 5;
 
 // The body of the `i` overlay: what the session used and where the tokens went. Every figure is counted, not priced.
 pub fn lines(calls: &Calls, look: &Look) -> Vec<Line<'static>> {
     let t = &look.theme;
-    let head = Style::new().fg(t.aqua.color()).add_modifier(Modifier::BOLD);
-    let key = Style::new().fg(t.yellow.color());
+    let head = style::heading(t);
+    let key = style::tone(t, Tone::Key);
     let meta = &calls.meta;
     let mut out: Vec<Line<'static>> = Vec::new();
 
