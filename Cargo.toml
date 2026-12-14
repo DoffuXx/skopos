@@ -1,9 +1,21 @@
 [package]
-name = "skopos"
+# `skopos` is taken on crates.io by an unrelated tool, so the package is `skopos-tui`; the program is still `skopos`.
+name = "skopos-tui"
 version = "0.4.0"
-description = "TUI viewer for live Claude Code tool calls"
+description = "TUI viewer for live Claude Code tool calls: readable output, pipelines, JSON, diffs, subagents"
 license = "MIT"
 edition = "2024"
+repository = "https://github.com/DoffuXx/skopos"
+homepage = "https://github.com/DoffuXx/skopos"
+readme = "README.md"
+keywords = ["claude", "claude-code", "tui", "transcript", "viewer"]
+categories = ["command-line-utilities", "development-tools"]
+# The demo GIF and screenshots would make the crate several megabytes for nothing.
+exclude = ["/docs", "/examples", "/.github"]
+
+[[bin]]
+name = "skopos"
+path = "src/main.rs"
 
 [dependencies]
 crossterm = "0.29.0"
