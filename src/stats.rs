@@ -16,21 +16,6 @@ pub fn lines(calls: &Calls, look: &Look) -> Vec<Line<'static>> {
     let meta = &calls.meta;
     let mut out: Vec<Line<'static>> = Vec::new();
 
-    if let Some((total, floor)) = calls.cost() {
-        let note = if floor {
-            "Claude Code's total at its last snapshot; newer messages are not in it"
-        } else {
-            "Claude Code's own total"
-        };
-        out.push(Line::from(vec![
-            Span::styled("  cost    ", key),
-            Span::raw(format!(
-                "{}{} ({note})",
-                crate::cost::dollars(total),
-                if floor { "+" } else { "" }
-            )),
-        ]));
-    }
     let u = meta.usage.tokens;
     out.push(Line::from(vec![
         Span::styled("  tokens  ", key),

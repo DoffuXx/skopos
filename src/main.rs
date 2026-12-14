@@ -829,6 +829,10 @@ impl App {
             ]
             .map(String::from)
             .into();
+            // With several chats open, say how to close one.
+            if self.tabs.len() > 1 {
+                hints.insert(hints.len() - 1, "w close tab".to_string());
+            }
             hints.push(format!("{} rows", self.calls.list.len()));
             hints.push(follow);
             hints
@@ -1126,17 +1130,26 @@ impl App {
 
     // Closes the shown tab and moves to its neighbour; the last tab stays.
     fn close_tab(&mut self) {
-        if self.tabs.len() < 2 {
-            return;
-        }
         let here = self
             .tabs
             .iter()
             .position(|(p, _)| *p == self.path)
             .unwrap_or(0);
-        self.tabs.remove(here);
-        let path = self.tabs[here.min(self.tabs.len() - 1)].0.clone();
-        self.switch_to(path);
+        self.close_tab_at(here);
+    }
+
+    // Closes tab `at`; if it is the one shown, the neighbour takes its place. The last tab stays.
+    fn close_tab_at(&mut self, at: usize) {
+        if self.tabs.len() < 2 || at >= self.tabs.len() {
+            return;
+        }
+        let closing_shown = self.tabs[at].0 == self.path;
+        let closed = self.tabs.remove(at).0;
+        self.left_at.remove(&closed);
+        if closing_shown {
+            let path = self.tabs[at.min(self.tabs.len() - 1)].0.clone();
+            self.switch_to(path);
+        }
     }
 
     fn switch_to(&mut self, path: PathBuf) {
@@ -1245,6 +1258,20 @@ impl App {
             _ => 0,
         };
         let click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        // A middle click on a tab closes it.
+        if mouse.kind == MouseEventKind::Down(MouseButton::Middle)
+            && row == self.tab_row
+            && self.tabs.len() > 1
+        {
+            if let Some(at) = self
+                .tab_cells
+                .iter()
+                .position(|&(a, b)| col >= a && col < b)
+            {
+                self.close_tab_at(at);
+            }
+            return;
+        }
         if self.palette.is_some() {
             if click {
                 self.palette = None;

@@ -101,10 +101,6 @@ pub struct Meta {
     pub model: Option<String>,
     // Everything the session has used so far, subagents included.
     pub usage: Usage,
-    // Claude Code's own running total (subagents included) from its latest `cost-state` line, and how many
-    // tokens the main file had counted at that point.
-    pub reported: Option<f64>,
-    pub reported_at: u64,
     // When the main thread last answered, and how long its prompt cache lives (5 minutes or 1 hour).
     pub last_at: Option<DateTime<Utc>>,
     pub cache_ttl: u64,
@@ -189,10 +185,6 @@ impl Calls {
         match v["type"].as_str() {
             Some("ai-title") => self.meta.title = v["aiTitle"].as_str().map(scrub),
             Some("system") => self.on_system(&v),
-            Some("cost-state") => {
-                self.meta.reported = v["totalCostUSD"].as_f64();
-                self.meta.reported_at = self.main_tokens();
-            }
             Some("assistant" | "user") => {
                 let first = self.list.len();
                 self.on_message(&v);
@@ -608,19 +600,6 @@ impl Calls {
         turns.sort_by_key(|&i| std::cmp::Reverse(self.list[i].usage.tokens.total()));
         turns.truncate(count);
         turns
-    }
-
-    // Tokens counted from the main transcript alone: subagent files are read after it, so they are left out.
-    fn main_tokens(&self) -> u64 {
-        let agents: u64 = self.agent_usage.values().map(|u| u.tokens.total()).sum();
-        self.meta.usage.tokens.total().saturating_sub(agents)
-    }
-
-    // The session's cost, only when Claude Code wrote it into the transcript; true when messages came after that
-    // snapshot, so the real figure is higher. Nothing is estimated.
-    pub fn cost(&self) -> Option<(f64, bool)> {
-        let reported = self.meta.reported?;
-        Some((reported, self.main_tokens() > self.meta.reported_at))
     }
 
     // Adds what an assistant message used, once per message: its usage is repeated on every content block,
@@ -1258,22 +1237,6 @@ mod tests {
         );
         c.filter = "nothing".into();
         assert!(c.rows(&toggled).is_empty());
-    }
-
-    #[test]
-    fn only_claude_codes_own_cost_is_reported_and_later_messages_mark_it_as_a_floor() {
-        let msg = |id: &str| {
-            format!(
-                r#"{{"type":"assistant","uuid":"{id}","message":{{"id":"{id}","model":"claude-sonnet-5-5","usage":{{"input_tokens":1000,"output_tokens":0}},"content":[{{"type":"text","text":"{id}"}}]}}}}"#
-            )
-        };
-        let mut c = Calls::default();
-        c.feed(&msg("a"));
-        assert_eq!(c.cost(), None);
-        c.feed(r#"{"type":"cost-state","totalCostUSD":9.0}"#);
-        assert_eq!(c.cost(), Some((9.0, false)));
-        c.feed(&msg("b"));
-        assert_eq!(c.cost(), Some((9.0, true)));
     }
 
     #[test]

@@ -10,8 +10,8 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 - **The key list was clipped on the right,** and the session stats repeated their title as a heading and colored model names like keys. The problems popup was 24 rows tall for a single problem; popups are now sized to what they hold.
 - **Big transcripts no longer freeze the start.** A 240 MB session (15,000 lines) showed nothing for over 100 seconds because every line was cut out of the buffer separately, which moved the rest of the file each time, and the whole file was read before the first frame. Lines are now split in one pass and the file is read in 8 MB pieces: the first frame appears in about a quarter of a second, the footer shows `⟳ loading 42%`, the keys work while it loads, and the whole file is in after about 3 seconds.
 
-### Changed
-- **Dollars are shown only when they are exact.** The session cost is Claude Code's own total from the transcript (`cost-state`, written in most sessions), shown as `$15.43`, or `$15.43+` when newer messages came after its last snapshot. Skopos no longer prices tokens itself: the old per-turn, per-agent and per-session `~$` estimates were off by 5-15% and, on resumed sessions, by 2-3x, so they are gone along with the price table. Tokens, which are counted exactly, are shown instead.
+### Removed
+- **Prices.** Skopos shows no dollar figure any more. Tokens are counted exactly, but a price is a guess: the estimate was off by 5-15% and by 2-3x on resumed sessions, and Claude Code's own total is not in every transcript. The frame, the session stats and the per-turn and per-agent figures show tokens only.
 
 ### Added
 - **Search what a call printed.** In the list filter, a word written `out:word` matches the call's output and stderr instead of its tool and summary (`out:timeout bash` finds the shell calls that printed "timeout"). The answer is kept between frames, so it stays fast on a 240 MB session.
@@ -25,16 +25,16 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 - **Design tokens.** One `style` module now defines the spacing, rounded frames, text roles (heading, key, muted, selected, JSON syntax) and popup shape; the panes, tab strip, header, footer hints, chat picker, problems list, palette, help and stats all draw from it, so they look alike and a theme change reaches everything. Text no longer touches the frame: every pane and popup has a column of padding, and a thin rule separates a call's header from its body.
 - **One theme everywhere.** Search hits and step chips took their colors from the terminal or from fixed values, so they could clash with the theme. They now come from the active theme, with the text on a filled color derived from that color.
 - **Readable JSON.** JSON results and tool inputs draw as a tree: a guide (`│`) per nesting level, short objects and arrays folded onto one line, long strings wrapped under their key, a string's own line breaks shown as lines (`↵`), commas kept, and very large arrays cut with a count. Arrays of objects are still shown as tables.
-- **Session info on the frame.** There is no header row: the top-right pane's border carries the running call (a spinner and its elapsed time), Claude Code's own session cost, the model, and the prompt cache only while it is about to expire (when the transcript has shown its lifetime). On a narrow pane it moves to the other one. The pane in use has an accent border and the other is quiet. This saves a screen row and drops the app-name badge.
+- **Session info on the frame.** There is no header row: the top-right pane's border carries the running call (a spinner and its elapsed time), the model, and the prompt cache only while it is about to expire (when the transcript has shown its lifetime). On a narrow pane it moves to the other one. The pane in use has an accent border and the other is quiet. This saves a screen row and drops the app-name badge.
 - **Tabs.** A chat chosen in the picker opens in a new tab; the strip appears once two are open. `L` and `H` step through them, `w` closes one, a click switches. A tab reloads its chat when you return to it, so the selection is not kept. `Tab` and `Shift+Tab` still step through all chats in the current tab.
 - **Tokens per turn.** Each prompt row shows how many tokens its turn used; `u` jumps to the heaviest one.
-- **Session stats (`i`).** The cost, tokens by kind, tokens per model and the five heaviest turns.
+- **Session stats (`i`).** Tokens by kind, tokens per model and the five heaviest turns.
 - **Command palette (`:`).** Type a few words to find any action by name and run it.
-- **Subagent details.** A call that started a subagent shows its cost and `⟳ running` on its row, and its details open with the agent's kind, state, description, call count and token cost, followed by the prompt it was given and the result it handed back as readable Markdown.
+- **Subagent details.** A call that started a subagent shows its tokens and `⟳ running` on its row, and its details open with the agent's kind, state, description, call count and token count, followed by the prompt it was given and the result it handed back as readable Markdown.
 - **Running agents attach sooner.** A background agent is placed under its parent as soon as it starts, by best guess, instead of at the end of the list until its result arrives. A running agent stays open and a finished one folds.
 
 ### Changed
-- Per-agent token and cost figures come from the usage on the agent's own lines, and the agent's meta file is re-read until it says it has finished.
+- Per-agent token figures come from the usage on the agent's own lines, and the agent's meta file is re-read until it says it has finished.
 
 ## [0.3.0] - 2026-12-14
 
@@ -73,8 +73,6 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 - Long lines wrap with a `↪` marker on each continuation row.
 - Long logs keep both the start and the end instead of only the start, so the error at the bottom of a build log is no longer cut off.
 
-### Changed
-- **Dollars are shown only when they are exact.** The session cost is Claude Code's own total from the transcript (`cost-state`, written in most sessions), shown as `$15.43`, or `$15.43+` when newer messages came after its last snapshot. Skopos no longer prices tokens itself: the old per-turn, per-agent and per-session `~$` estimates were off by 5-15% and, on resumed sessions, by 2-3x, so they are gone along with the price table. Tokens, which are counted exactly, are shown instead.
 
 ### Added
 - First release: a terminal viewer that follows a Claude Code session live, with commands on the left and their output on the right, a details view, syntax highlighting for commands, file reads and diffs, output drawn by its shape (JSON tables, Markdown, colored logs), themes, Nerd Font icons and an "Ask Claude" key. Secrets that look like API keys are redacted before display.

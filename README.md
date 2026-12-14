@@ -73,7 +73,7 @@ Press `?` in the app for this list.
 | `/` | filter the list by tool, summary or state (`failed`, `blocked`); `out:word` searches what calls printed |
 | `Y` | copy the whole turn as a Markdown log |
 | `p` | open the chat picker (a chat opens in a new tab) |
-| `L` / `H` / `w` | next / previous tab, close the tab |
+| `L` / `H` / `w` | next / previous tab, close the tab (a middle click on a tab closes it too) |
 | `:` | command palette: find any action by name |
 | `i` | session stats: tokens per model, heaviest turns |
 | `u` | jump to the turn that used the most tokens |
@@ -156,11 +156,11 @@ JSON results and tool inputs draw as a tree rather than a wall of braces: a guid
 
 An array of objects (database rows, API lists) is still a table.
 
-## Tokens and cost
+## Tokens
 
 The footer shows what the chat has used so far, subagents included: `↑528.4k ↓289.1k ⚡42.7M`. `↑` is new input plus cache writes, `↓` is output and `⚡` is cache reads. Each prompt row and its details show what that turn used, `u` jumps to the heaviest turn, and `i` opens the session stats.
 
-The top-right frame shows the session's cost only when Claude Code wrote it into the transcript itself (`$15.43`, or `$15.43+` when newer messages came after its last snapshot). Skopos does not price tokens on its own, because a guess would not be a number you could trust.
+Skopos shows no prices. Tokens are counted exactly; a dollar figure would be a guess, so it is left out.
 
 ## Remembered settings
 
@@ -229,7 +229,7 @@ vhs examples/gruvbox.tape && rm docs/gruvbox.gif
 ## Limits
 
 - Error and warning coloring is a keyword heuristic, so an unusual log format may be missed or over-colored.
-- Cost is an estimate (see above). A running background agent is attached to its parent by best guess, so with several started at once it can land under the wrong call until their results arrive.
+- A running background agent is attached to its parent by best guess, so with several started at once it can land under the wrong call until their results arrive.
 - Mouse support takes over the terminal's own text selection; use `m` to switch it off, or hold Shift while dragging in most terminals.
 - The rail shows what the command says, not what each stage printed: the transcript only keeps the final output.
 - A command with unbalanced quotes or brackets, or one that ends on a dangling operator, is shown as written. A here-document with no closing line is taken to run to the end of the command, as a shell would.

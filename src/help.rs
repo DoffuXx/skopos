@@ -50,7 +50,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("i", "session stats: tokens per model, heaviest turns"),
             ("u", "jump to the turn that used the most tokens"),
             ("p", "pick a chat; it opens in a new tab"),
-            ("L / H   w", "next / previous tab, close the tab"),
+            (
+                "L / H   w",
+                "next / previous tab, close the tab (middle click too)",
+            ),
             ("tab / shift+tab", "next older / newer chat"),
             ("t", "cycle the themes"),
             ("v", "switch the flow view (pipelines, CI) on or off"),

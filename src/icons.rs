@@ -12,8 +12,7 @@ pub struct Icons {
     pub model: &'static str,
     pub image: &'static str,
     pub warn: &'static str,
-    // Header strip: cost and prompt cache; each carries its trailing space.
-    pub cost: &'static str,
+    // The prompt cache glyph, with its trailing space.
     pub cache: &'static str,
     // Flow view: the rounded ends of a chip, the start node of a pipeline, and the heading icon.
     pub cap_left: &'static str,
@@ -39,7 +38,6 @@ impl Icons {
             model: "\u{f2db} ",
             image: "\u{f03e}",
             warn: "\u{f071}",
-            cost: "\u{f155} ",
             cache: "\u{f017} ",
             // Powerline half-circles, so a chip is a pill and matches the rounded frames.
             cap_left: "\u{e0b6}",
@@ -65,7 +63,6 @@ impl Icons {
             model: "",
             image: "▣",
             warn: "⚠",
-            cost: "",
             cache: "cache ",
             cap_left: "",
             cap_right: "",
@@ -274,7 +271,6 @@ mod tests {
             plain.warn,
             plain.cap_left,
             plain.cap_right,
-            plain.cost,
             plain.cache,
             plain.flow_node,
             plain.flow_link,

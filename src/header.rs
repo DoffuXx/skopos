@@ -1,5 +1,4 @@
 use crate::{
-    cost::dollars,
     parse::{Calls, Kind, Status},
     style::{self, DOT, Tone},
     ui::Look,
@@ -13,20 +12,12 @@ const LIVE_SECS: i64 = 15 * 60;
 // The cache is worth a mention only when it is about to expire.
 const CACHE_WARN_SECS: i64 = 300;
 
-// What the session is doing, on the border of the top-right panel: the running call, Claude Code's cost, the model,
+// What the session is doing, on the border of the top-right panel: the running call, the model,
 // and the prompt cache only when it is about to run out. Right-aligned; None when there is nothing to say.
 pub fn corner(calls: &Calls, look: &Look, tick: usize) -> Option<Line<'static>> {
-    let t = &look.theme;
     let mut parts: Vec<Span<'static>> = Vec::new();
     if let Some(live) = now(calls, look, tick) {
         parts.push(live);
-    }
-    if let Some((total, floor)) = calls.cost() {
-        let more = if floor { "+" } else { "" };
-        parts.push(Span::styled(
-            format!("{}{}{more}", look.icons.cost, dollars(total)),
-            style::tone(t, Tone::Ok),
-        ));
     }
     if let Some(model) = &calls.meta.model {
         let short = model.strip_prefix("claude-").unwrap_or(model);
@@ -139,15 +130,14 @@ mod tests {
             r#"{{"type":"assistant","uuid":"a","timestamp":"{}","message":{{"id":"m","model":"claude-sonnet-5-5","usage":{{"input_tokens":10,"output_tokens":0,"cache_creation_input_tokens":10,"cache_creation":{{"ephemeral_1h_input_tokens":10}}}},"content":[{{"type":"text","text":"hi"}}]{extra}}}}}"#,
             last_at.to_rfc3339()
         ));
-        calls.feed(r#"{"type":"cost-state","totalCostUSD":2.0}"#);
         calls
     }
 
     #[test]
-    fn the_corner_says_cost_and_model_and_nothing_else_for_an_old_idle_chat() {
+    fn the_corner_says_the_model_and_nothing_else_for_an_old_idle_chat() {
         let old = Utc::now() - chrono::Duration::days(3);
         let line = corner(&calls_with(old, ""), &look(), 0).unwrap();
-        assert_eq!(text(&line), " $2.00 · sonnet-5-5 ");
+        assert_eq!(text(&line), " sonnet-5-5 ");
         assert!(corner(&Calls::default(), &look(), 0).is_none());
     }
 

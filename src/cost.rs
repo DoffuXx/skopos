@@ -1,5 +1,4 @@
-// Token counts are exact. Dollars are not computed here: the only price shown is the total Claude Code itself
-// wrote into the transcript.
+// Token counts, which are exact. Skopos shows no prices: a guess at one would not be a number to trust.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tokens {
     pub input: u64,
@@ -71,14 +70,6 @@ pub fn short_count(n: u64) -> String {
     }
 }
 
-pub fn dollars(amount: f64) -> String {
-    if amount > 0.0 && amount < 0.01 {
-        "<$0.01".to_string()
-    } else {
-        format!("${amount:.2}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,13 +102,10 @@ mod tests {
     }
 
     #[test]
-    fn counts_and_dollars_read_compactly() {
+    fn counts_read_compactly() {
         assert_eq!(short_count(950), "950");
         assert_eq!(short_count(12_300), "12.3k");
         assert_eq!(short_count(2_000), "2k");
         assert_eq!(short_count(1_500_000), "1.5M");
-        assert_eq!(dollars(0.004), "<$0.01");
-        assert_eq!(dollars(0.0), "$0.00");
-        assert_eq!(dollars(12.345), "$12.35");
     }
 }
