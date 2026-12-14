@@ -1,6 +1,7 @@
 mod agents;
 mod ask;
 mod cost;
+mod export;
 mod flow;
 mod header;
 mod help;
@@ -214,6 +215,8 @@ struct App {
     view_cache: Cache,
     // Some while the user is typing a search in the details view; `query` is the committed one.
     search_input: Option<String>,
+    // The list filter being typed; the applied one lives in `calls.filter`.
+    filter_input: Option<String>,
     query: String,
     jump: Option<Jump>,
     // The row the last jump landed on, so n/N step from there instead of from the scroll position.
@@ -274,6 +277,7 @@ impl App {
             view_scroll: 0,
             view_cache: None,
             search_input: None,
+            filter_input: None,
             query: String::new(),
             jump: None,
             hit_row: None,
@@ -421,6 +425,14 @@ impl App {
             && let Some(parent) = self.calls.parent_of(selected)
         {
             self.state.select(Some(parent));
+        } else if let Some(first) = rows.first()
+            && self
+                .state
+                .selected()
+                .is_some_and(|s| !rows.iter().any(|r| r.index == s))
+        {
+            // A filter hid the selected call.
+            self.state.select(Some(first.index));
         }
         let agents = self.calls.agent_infos();
         let items: Vec<ListItem> = rows
@@ -436,8 +448,13 @@ impl App {
         } else {
             String::new()
         };
+        let filtered = if self.calls.filter.is_empty() {
+            String::new()
+        } else {
+            format!(" · /{}", self.calls.filter)
+        };
         let title = format!(
-            " {}{flagged} ",
+            " {}{flagged}{filtered} ",
             self.calls.meta.title.as_deref().unwrap_or("commands")
         );
         let list = List::new(items)
@@ -615,6 +632,12 @@ impl App {
             frame.render_widget(Paragraph::new(line).style(style), footer);
             return;
         }
+        if let Some(filter) = &self.filter_input {
+            let line = format!("filter › {filter}▏  enter keep · esc clear");
+            let style = style::tone(&self.look.theme, style::Tone::Key);
+            frame.render_widget(Paragraph::new(line).style(style), footer);
+            return;
+        }
         if let Some(input) = &self.input {
             // Sending is the one action that leaves the machine, so the prompt says so.
             let line = format!(
@@ -685,6 +708,7 @@ impl App {
                 "? help",
                 "j/k move",
                 "enter details",
+                "/ filter",
                 "! problems",
                 "p chats",
                 "q quit",
@@ -743,6 +767,8 @@ impl App {
             self.on_picker_key(key);
         } else if self.problems.is_some() {
             self.on_problems_key(key);
+        } else if !self.view_open && self.filter_input.is_some() {
+            self.on_filter_key(key.code);
         } else if self.view_open && self.input.is_some() {
             self.on_input_key(key.code);
         } else if self.view_open && self.search_input.is_some() {
@@ -843,6 +869,7 @@ impl App {
             KeyCode::Char('p') => self.picker = Some(Picker::open(&self.path)),
             KeyCode::Char('?') => self.help = Some(Help::new()),
             KeyCode::Char(':') => self.palette = Some(Palette::default()),
+            KeyCode::Char('Y') => self.copy_turn(),
             KeyCode::Char('i') => {
                 self.help = Some(Help::with("session", stats::lines(&self.calls, &self.look)))
             }
@@ -1215,6 +1242,30 @@ impl App {
         self.save_settings();
     }
 
+    // Typing narrows the list as you go; enter keeps the filter, esc clears it.
+    fn on_filter_key(&mut self, code: KeyCode) {
+        let Some(input) = self.filter_input.as_mut() else {
+            return;
+        };
+        match code {
+            KeyCode::Esc => {
+                self.filter_input = None;
+                self.calls.filter.clear();
+            }
+            KeyCode::Enter => self.filter_input = None,
+            KeyCode::Backspace => {
+                input.pop();
+                self.calls.filter = input.clone();
+            }
+            KeyCode::Char(c) => {
+                input.push(c);
+                self.calls.filter = input.clone();
+            }
+            _ => {}
+        }
+        self.follow = false;
+    }
+
     fn on_search_key(&mut self, code: KeyCode) {
         let Some(input) = self.search_input.as_mut() else {
             return;
@@ -1247,6 +1298,19 @@ impl App {
             text.push('\n');
             text.push_str(&call.stderr);
         }
+        self.copy_text(&text);
+    }
+
+    // The whole turn the selected call belongs to, as a Markdown log.
+    fn copy_turn(&mut self) {
+        let Some(index) = self.state.selected() else {
+            return;
+        };
+        let log = export::turn(&self.calls.list, index);
+        self.copy_text(&log);
+    }
+
+    fn copy_text(&mut self, text: &str) {
         let message = if text.is_empty() {
             "nothing to copy".to_string()
         } else {
@@ -1306,7 +1370,9 @@ impl App {
             return;
         }
         match code {
+            KeyCode::Esc if !self.calls.filter.is_empty() => self.calls.filter.clear(),
             KeyCode::Esc | KeyCode::Char('q') => self.running = false,
+            KeyCode::Char('/') => self.filter_input = Some(self.calls.filter.clone()),
             KeyCode::Char('j') | KeyCode::Down => self.select_relative(1),
             KeyCode::Char('k') | KeyCode::Up => self.select_relative(-1),
             KeyCode::Char('g') => {

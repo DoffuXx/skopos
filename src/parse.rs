@@ -158,6 +158,8 @@ pub struct Calls {
     // A message's usage repeats on each of its content blocks; what was counted per message id.
     counted: HashMap<String, Tokens>,
     pub agents: HashMap<String, AgentMeta>,
+    // Narrows the list to the calls that match it; empty shows everything.
+    pub filter: String,
     // What each subagent used, from the usage on its own lines.
     agent_usage: HashMap<String, Usage>,
 }
@@ -362,6 +364,36 @@ impl Calls {
     // The list as shown: each subagent's calls right under the call that started it. A finished agent starts folded
     // (a long one would bury the main thread); `toggled` holds the calls whose default the user flipped.
     pub fn rows(&self, toggled: &HashSet<String>) -> Vec<RowInfo> {
+        let mut rows = self.all_rows(toggled);
+        if !self.filter.is_empty() {
+            rows.retain(|r| self.matches_filter(r.index));
+        }
+        rows
+    }
+
+    // Every typed word must appear in the call's tool, summary or state ("failed", "blocked", "running").
+    fn matches_filter(&self, index: usize) -> bool {
+        let call = &self.list[index];
+        let state = match call.status {
+            Status::Error => "failed error",
+            Status::Running => "running",
+            Status::Ok => "",
+        };
+        let extra = if call.blocked() {
+            "blocked"
+        } else if call.interrupted {
+            "interrupted"
+        } else {
+            ""
+        };
+        let haystack = format!("{} {} {state} {extra}", call.name, call.summary).to_lowercase();
+        self.filter
+            .to_lowercase()
+            .split_whitespace()
+            .all(|w| haystack.contains(w))
+    }
+
+    fn all_rows(&self, toggled: &HashSet<String>) -> Vec<RowInfo> {
         let mut by_agent: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, call) in self.list.iter().enumerate() {
             if let Some(agent) = &call.agent {
@@ -983,6 +1015,35 @@ mod tests {
         assert_eq!(c.list.len(), 1);
         assert_eq!(c.list[0].status, Status::Error);
         assert_eq!(c.list[0].output, "boom");
+    }
+
+    #[test]
+    fn a_filter_keeps_only_the_calls_whose_tool_summary_or_state_match() {
+        let mut c = Calls::default();
+        for (id, name, input) in [
+            ("a", "Bash", r#"{"command":"ls"}"#),
+            ("b", "mcp__shop__get_order", r#"{"id":"1"}"#),
+            ("c", "Bash", r#"{"command":"make"}"#),
+        ] {
+            c.feed(&format!(
+                r#"{{"type":"assistant","uuid":"u{id}","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{input}}}]}}}}"#
+            ));
+        }
+        c.feed(r#"{"type":"user","uuid":"r","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"boom","is_error":true}]}}"#);
+        let toggled = HashSet::new();
+        assert_eq!(c.rows(&toggled).len(), 3);
+        c.filter = "mcp".into();
+        assert_eq!(
+            c.rows(&toggled).iter().map(|r| r.index).collect::<Vec<_>>(),
+            [1]
+        );
+        c.filter = "bash failed".into();
+        assert_eq!(
+            c.rows(&toggled).iter().map(|r| r.index).collect::<Vec<_>>(),
+            [2]
+        );
+        c.filter = "nothing".into();
+        assert!(c.rows(&toggled).is_empty());
     }
 
     #[test]

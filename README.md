@@ -70,6 +70,8 @@ Press `?` in the app for this list.
 | Key | Action |
 | --- | --- |
 | `y` | copy the selected call's output to the clipboard |
+| `/` | filter the list by tool, summary or state (`failed`, `blocked`) |
+| `Y` | copy the whole turn as a Markdown log |
 | `p` | open the chat picker (a chat opens in a new tab) |
 | `L` / `H` / `w` | next / previous tab, close the tab |
 | `:` | command palette: find any action by name |

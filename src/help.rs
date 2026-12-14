@@ -19,6 +19,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("J / K   PgDn / PgUp", "scroll the output pane"),
             ("g / G", "first row / follow the newest"),
             ("f", "toggle follow"),
+            (
+                "/",
+                "filter the list: words match the tool, summary or state (failed, blocked)",
+            ),
             ("h / l", "collapse / expand a subagent's calls"),
             ("e / E", "next / previous failed or blocked call"),
             ("!", "list every failed, blocked or interrupted call"),
@@ -41,6 +45,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Anywhere",
         &[
             ("y", "copy the output to the clipboard"),
+            ("Y", "copy the whole turn as a Markdown log"),
             (":", "command palette: find any action by name"),
             ("i", "session stats: tokens per model, heaviest turns"),
             ("u", "jump to the turn that used the most tokens"),

@@ -26,6 +26,8 @@ const ACTIONS: &[(&str, char)] = &[
     ("Swap the panes", 's'),
     ("Stack the panes", 'o'),
     ("Copy the output", 'y'),
+    ("Copy the whole turn as Markdown", 'Y'),
+    ("Filter the list", '/'),
     ("Keys", '?'),
     ("Quit", 'q'),
 ];
