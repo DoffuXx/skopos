@@ -8,7 +8,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Clear, List, ListItem, ListState, Paragraph},
+    widgets::{List, ListItem, ListState, Paragraph},
 };
 use std::{
     path::{Path, PathBuf},
@@ -125,7 +125,7 @@ impl Picker {
         let t = &look.theme;
         let popup = centered(area, 110, 30);
         self.popup = popup;
-        frame.render_widget(Clear, popup);
+        style::clear(frame, t, popup);
         let visible = matching(&self.entries, &self.query);
         let title = format!(" chats · {}/{} ", visible.len(), self.entries.len());
         let block = style::popup(

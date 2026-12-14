@@ -11,7 +11,7 @@ use ratatui::{
     layout::Rect,
     style::Style,
     text::{Line, Span},
-    widgets::{Clear, List, ListItem, ListState},
+    widgets::{List, ListItem, ListState},
 };
 
 const PAGE: usize = 10;
@@ -173,9 +173,10 @@ impl Problems {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, look: &Look) {
         let (t, icons) = (&look.theme, &look.icons);
-        let popup = centered(area, 120, 24);
+        // Sized to what it lists, so one problem does not sit in a mostly empty box.
+        let popup = centered(area, 120, (self.items.len() as u16 + 4).clamp(6, 24));
         self.popup = popup;
-        frame.render_widget(Clear, popup);
+        style::clear(frame, t, popup);
         let block = style::popup(
             t,
             format!(" problems · {} ", self.items.len()),

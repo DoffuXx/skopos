@@ -404,6 +404,13 @@ impl App {
             self.render_panes(frame, main, corner);
         }
         self.render_footer(frame, footer);
+        if self.picker.is_some()
+            || self.problems.is_some()
+            || self.help.is_some()
+            || self.palette.is_some()
+        {
+            style::backdrop(frame);
+        }
         if let Some(picker) = self.picker.as_mut() {
             picker.draw(frame, frame.area(), &self.look);
         }

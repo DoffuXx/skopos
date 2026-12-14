@@ -5,6 +5,8 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 ### Fixed
+- **Popups sat on the wrong background.** They cleared their area to the terminal's own color while the rest of the screen used the theme's, which left an off-color rectangle with square corners showing past the rounded border. Popups now fill with the theme's background, and the screen behind them is dimmed so the popup is the one thing in focus.
+- **The key list was clipped on the right,** and the session stats repeated their title as a heading and colored model names like keys. The problems popup was 24 rows tall for a single problem; popups are now sized to what they hold.
 - **Big transcripts no longer freeze the start.** A 240 MB session (15,000 lines) showed nothing for over 100 seconds because every line was cut out of the buffer separately, which moved the rest of the file each time, and the whole file was read before the first frame. Lines are now split in one pass and the file is read in 8 MB pieces: the first frame appears in about a quarter of a second, the footer shows `⟳ loading 42%`, the keys work while it loads, and the whole file is in after about 3 seconds.
 
 ### Changed

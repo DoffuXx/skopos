@@ -7,7 +7,7 @@ use ratatui::{
     Frame,
     layout::Rect,
     text::{Line, Span},
-    widgets::{Clear, Paragraph},
+    widgets::Paragraph,
 };
 
 const SECTIONS: &[(&str, &[(&str, &str)])] = &[
@@ -19,13 +19,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("J / K   PgDn / PgUp", "scroll the output pane"),
             ("g / G", "first row / follow the newest"),
             ("f", "toggle follow"),
-            (
-                "/",
-                "filter the list: words match the tool, summary or state (failed, blocked)",
-            ),
+            ("/", "filter by tool, summary or state; out:word = output"),
             (
                 "h / l",
-                "collapse / expand a subagent's calls or a run of one tool (×12)",
+                "fold / unfold a subagent or a run of lookups (×12)",
             ),
             ("e / E", "next / previous failed or blocked call"),
             ("!", "list every failed, blocked or interrupted call"),
@@ -141,7 +138,7 @@ impl Help {
         }
         let popup = centered(area, 84, lines.len() as u16 + 2);
         self.popup = popup;
-        frame.render_widget(Clear, popup);
+        style::clear(frame, t, popup);
         let block = style::popup(t, title, Tone::Accent, "j/k scroll · esc close");
         let inner = block.inner(popup);
         // Scrolling stops when the last line is in view.

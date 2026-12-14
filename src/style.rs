@@ -147,6 +147,25 @@ pub fn round_selection(
     buf.set_string(inner.x + inner.width, y, right, style);
 }
 
+// Dims everything drawn so far, so a popup drawn next is the one thing in focus.
+pub fn backdrop(frame: &mut ratatui::Frame) {
+    let area = frame.area();
+    frame
+        .buffer_mut()
+        .set_style(area, Style::new().add_modifier(Modifier::DIM));
+}
+
+// Empties a popup's area and gives it the theme's own background: clearing alone would show the terminal's
+// default color, a different rectangle from the rest of the screen.
+pub fn clear(frame: &mut ratatui::Frame, t: &Theme, area: Rect) {
+    frame.render_widget(ratatui::widgets::Clear, area);
+    if let Some(bg) = t.bg {
+        frame
+            .buffer_mut()
+            .set_style(area, Style::new().bg(bg.color()).fg(t.fg.color()));
+    }
+}
+
 // A centered popup of at most `max_width` x `max_height` inside `area`.
 pub fn centered(area: Rect, max_width: u16, max_height: u16) -> Rect {
     let width = area.width.saturating_sub(4).min(max_width);

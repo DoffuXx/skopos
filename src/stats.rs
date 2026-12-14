@@ -16,7 +16,6 @@ pub fn lines(calls: &Calls, look: &Look) -> Vec<Line<'static>> {
     let meta = &calls.meta;
     let mut out: Vec<Line<'static>> = Vec::new();
 
-    out.push(Line::styled("Session", head));
     if let Some((total, floor)) = calls.cost() {
         let note = if floor {
             "Claude Code's total at its last snapshot; newer messages are not in it"
@@ -50,8 +49,11 @@ pub fn lines(calls: &Calls, look: &Look) -> Vec<Line<'static>> {
     models.sort_by_key(|(_, usage)| std::cmp::Reverse(usage.tokens.total()));
     for (name, usage) in models {
         out.push(Line::from(vec![
-            Span::styled(format!("  {name:<24}"), key),
-            Span::raw(format!("{:>8} tokens", short_count(usage.tokens.total()))),
+            Span::raw(format!("  {name:<24}")),
+            Span::styled(
+                format!("{:>8} tokens", short_count(usage.tokens.total())),
+                style::muted(),
+            ),
         ]));
     }
 

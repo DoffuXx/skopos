@@ -7,7 +7,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Clear, List, ListItem, ListState, Paragraph},
+    widgets::{List, ListItem, ListState, Paragraph},
 };
 
 // What the palette can run: a label and the key that does it.
@@ -88,7 +88,7 @@ impl Palette {
         let t = &look.theme;
         let found = self.matching();
         let popup = centered(area, 56, found.len() as u16 + 4);
-        frame.render_widget(Clear, popup);
+        style::clear(frame, t, popup);
         let block = style::popup(
             t,
             " commands ",
