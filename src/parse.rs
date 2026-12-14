@@ -97,6 +97,10 @@ pub struct Meta {
     pub model: Option<String>,
     // Everything the session has used so far, subagents included.
     pub usage: Usage,
+    // Claude Code's own running total (subagents included) from its latest `cost-state` line, and what the
+    // main file's estimated cost was at that point.
+    pub reported: Option<f64>,
+    pub reported_at: f64,
 }
 
 #[derive(Debug, Default)]
@@ -162,6 +166,10 @@ impl Calls {
         match v["type"].as_str() {
             Some("ai-title") => self.meta.title = v["aiTitle"].as_str().map(scrub),
             Some("system") => self.on_system(&v),
+            Some("cost-state") => {
+                self.meta.reported = v["totalCostUSD"].as_f64();
+                self.meta.reported_at = self.main_cost();
+            }
             Some("assistant" | "user") => {
                 let first = self.list.len();
                 self.on_message(&v);
@@ -415,6 +423,20 @@ impl Calls {
         rows
     }
 
+    // The estimated cost of the main transcript alone: subagent files are read after it, so they are left out.
+    fn main_cost(&self) -> f64 {
+        self.meta.usage.cost - self.agent_usage.values().map(|u| u.cost).sum::<f64>()
+    }
+
+    // The session's cost: Claude Code's figure plus an estimate for main-file messages after it; exact when none.
+    pub fn cost(&self) -> Option<(f64, bool)> {
+        let Some(reported) = self.meta.reported else {
+            return (self.meta.usage.cost > 0.0).then_some((self.meta.usage.cost, false));
+        };
+        let after = (self.main_cost() - self.meta.reported_at).max(0.0);
+        Some((reported + after, after < 0.005))
+    }
+
     // Adds what an assistant message used, once per message: its usage is repeated on every content block,
     // and the counts can grow while it streams, so only the part beyond what was already counted is added.
     fn count_usage(&mut self, v: &Value) {
@@ -428,6 +450,9 @@ impl Calls {
             output: n("output_tokens"),
             cache_write: n("cache_creation_input_tokens"),
             cache_read: n("cache_read_input_tokens"),
+            write_1h: u["cache_creation"]["ephemeral_1h_input_tokens"]
+                .as_u64()
+                .unwrap_or(0),
         };
         let id = v["message"]["id"]
             .as_str()
@@ -926,6 +951,23 @@ mod tests {
         assert_eq!(c.list.len(), 1);
         assert_eq!(c.list[0].status, Status::Error);
         assert_eq!(c.list[0].output, "boom");
+    }
+
+    #[test]
+    fn claude_codes_own_cost_wins_and_only_later_messages_are_estimated() {
+        let msg = |id: &str| {
+            format!(
+                r#"{{"type":"assistant","uuid":"{id}","message":{{"id":"{id}","model":"claude-sonnet-5-5","usage":{{"input_tokens":1000000,"output_tokens":0}},"content":[{{"type":"text","text":"{id}"}}]}}}}"#
+            )
+        };
+        let mut c = Calls::default();
+        c.feed(&msg("a"));
+        assert_eq!(c.cost().map(|(_, exact)| exact), Some(false));
+        c.feed(r#"{"type":"cost-state","totalCostUSD":9.0}"#);
+        assert_eq!(c.cost(), Some((9.0, true)));
+        c.feed(&msg("b"));
+        let (cost, exact) = c.cost().unwrap();
+        assert!((cost - 11.0).abs() < 1e-9 && !exact, "{cost}");
     }
 
     #[test]

@@ -4,6 +4,10 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Fixed
+- The session cost now uses Claude Code's own total from the transcript (`cost-state`) and shows it without a `~`; messages after that snapshot are estimated and the figure turns into `~$` again. Checked against the real total on a 2,900-line session: `$15.43` in both.
+- The estimate priced cache writes at 1.25× and Sonnet 5.5 cache reads at $0.20. Claude Code writes mostly to the 1-hour cache (2× the input price) and Sonnet 5.5 reads at $0.10, so those are now used.
+
 ### Added
 - **Subagent details.** A call that started a subagent shows its cost and `⟳ running` on its row, and its details open with the agent's kind, state, description, call count and token cost, followed by the prompt it was given and the result it handed back as readable Markdown.
 - **Running agents attach sooner.** A background agent is placed under its parent as soon as it starts, by best guess, instead of at the end of the list until its result arrives. A running agent stays open and a finished one folds.

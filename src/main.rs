@@ -657,9 +657,10 @@ impl App {
                 cost::short_count(t.output),
                 cost::short_count(t.cache_read)
             ));
-            if usage.cost > 0.0 {
+            if let Some((cost, exact)) = self.calls.cost() {
+                let lead = if exact { "" } else { "~" };
                 let more = if usage.unpriced { "+" } else { "" };
-                parts.push(format!("~{}{more}", cost::dollars(usage.cost)));
+                parts.push(format!("{lead}{}{more}", cost::dollars(cost)));
             }
         }
         let problems = problems::count(&self.calls.list);
