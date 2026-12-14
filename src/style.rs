@@ -1,6 +1,6 @@
 // Design tokens: every surface (panes, popups, header, tabs, footer, overlays) draws from these, so the look
 // changes in one place and nothing invents its own colors, borders or spacing.
-use crate::theme::Theme;
+use crate::theme::{Rgb, Theme};
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
@@ -58,7 +58,24 @@ pub fn selected(t: &Theme) -> Style {
 pub fn badge(t: &Theme) -> Style {
     Style::new()
         .bg(t.aqua.color())
-        .fg(t.bg.map_or(Color::Black, |c| c.color()))
+        .fg(ink(t.aqua))
+        .add_modifier(Modifier::BOLD)
+}
+
+// Text on a filled color: a dark shade of that color on a light one, a light shade on a dark one, so it reads on
+// every theme without a color of its own.
+pub fn ink(on: Rgb) -> Color {
+    let Rgb(r, g, b) = on;
+    let light = 0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b) > 140.0;
+    let shade = |c: u8| if light { c / 6 } else { 255 - (255 - c) / 6 };
+    Rgb(shade(r), shade(g), shade(b)).color()
+}
+
+// A search hit in the details view.
+pub fn search_match(t: &Theme) -> Style {
+    Style::new()
+        .bg(t.yellow.color())
+        .fg(ink(t.yellow))
         .add_modifier(Modifier::BOLD)
 }
 

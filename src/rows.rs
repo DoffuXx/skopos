@@ -78,7 +78,7 @@ pub fn contains_ci(line: &str, query: &str) -> bool {
 }
 
 // Reverses every match of the query, splitting spans so the rest of each span keeps its colors.
-pub fn mark(text: &mut Text<'static>, query: &str) {
+pub fn mark(text: &mut Text<'static>, query: &str, hit: Style) {
     if query.is_empty() {
         return;
     }
@@ -111,7 +111,7 @@ pub fn mark(text: &mut Text<'static>, query: &str) {
                 }
                 spans.push(Span::styled(
                     span.content[from - start..to - start].to_string(),
-                    span.style.add_modifier(Modifier::REVERSED),
+                    span.style.patch(hit),
                 ));
                 at = to;
             }
@@ -187,17 +187,18 @@ mod tests {
     }
 
     #[test]
-    fn matches_are_reversed_across_span_boundaries() {
+    fn matches_are_highlighted_across_span_boundaries() {
+        let hit = Style::new().bg(Color::Yellow);
         let red = Style::new().fg(Color::Red);
         let mut text = Text::from(Line::from(vec![
             Span::raw("an Err"),
             Span::styled("or here", red),
         ]));
-        mark(&mut text, "error");
+        mark(&mut text, "error", hit);
         let reversed: String = text.lines[0]
             .spans
             .iter()
-            .filter(|s| s.style.add_modifier.contains(Modifier::REVERSED))
+            .filter(|s| s.style.bg == hit.bg)
             .map(|s| s.content.as_ref())
             .collect();
         assert_eq!(reversed, "Error");

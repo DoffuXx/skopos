@@ -556,7 +556,11 @@ impl App {
         if let Some(jump) = self.jump.take() {
             self.jump_to(&text, jump);
         }
-        rows::mark(&mut text, &self.query);
+        rows::mark(
+            &mut text,
+            &self.query,
+            style::search_match(&self.look.theme),
+        );
         self.view_scroll = self.view_scroll.min(overflow(&text, area));
         let total = text.lines.len();
         frame.render_widget(

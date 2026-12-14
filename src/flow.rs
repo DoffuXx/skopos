@@ -11,8 +11,6 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-// Dark text on a colored chip reads on every theme, light or dark.
-const INK: Rgb = Rgb(0x1e, 0x1e, 0x2e);
 const MAX_STEP_NAME: usize = 28;
 // A long here-document (a whole file written from a heredoc) shows this many lines, then says how many more.
 const MAX_DOC_LINES: usize = 40;
@@ -41,7 +39,7 @@ pub fn chips(items: &[Chip], width: usize, look: &Look) -> Vec<Line<'static>> {
             let mut spans = Vec::new();
             for (i, chip) in row.iter().enumerate() {
                 let body = Style::new()
-                    .fg(INK.color())
+                    .fg(crate::style::ink(chip.bg))
                     .bg(chip.bg.color())
                     .add_modifier(Modifier::BOLD);
                 spans.push(Span::styled(format!(" {} ", chip.label), body));
