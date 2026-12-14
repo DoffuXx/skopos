@@ -1,6 +1,6 @@
 use crate::{parse::AgentMeta, tail::Tailer};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -13,11 +13,14 @@ const SCAN_EVERY: Duration = Duration::from_secs(1);
 pub struct AgentFiles {
     dir: PathBuf,
     tailers: HashMap<String, Tailer>,
+    // Agents whose meta file says finished: it is not read again.
+    finished: HashSet<String>,
     last_scan: Option<Instant>,
 }
 
 pub struct Update {
-    pub new_agents: Vec<(String, AgentMeta)>,
+    // Every agent whose meta file is new or may still change, so a finished flag is noticed.
+    pub agents: Vec<(String, AgentMeta)>,
     pub lines: Vec<String>,
 }
 
@@ -26,13 +29,14 @@ impl AgentFiles {
         Self {
             dir: session.with_extension("").join("subagents"),
             tailers: HashMap::new(),
+            finished: HashSet::new(),
             last_scan: None,
         }
     }
 
     pub fn poll(&mut self) -> Update {
         let mut update = Update {
-            new_agents: Vec::new(),
+            agents: Vec::new(),
             lines: Vec::new(),
         };
         if self.last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
@@ -42,15 +46,17 @@ impl AgentFiles {
                 let Some(id) = agent_id(&path) else {
                     continue;
                 };
-                if self.tailers.contains_key(&id) {
+                if self.finished.contains(&id) {
                     continue;
                 }
-                let meta =
+                let text =
                     std::fs::read_to_string(path.with_extension("meta.json")).unwrap_or_default();
-                update
-                    .new_agents
-                    .push((id.clone(), AgentMeta::from_json(&meta)));
-                self.tailers.insert(id, Tailer::new(path));
+                let meta = AgentMeta::from_json(&text);
+                if meta.finished == Some(true) {
+                    self.finished.insert(id.clone());
+                }
+                update.agents.push((id.clone(), meta));
+                self.tailers.entry(id).or_insert_with(|| Tailer::new(path));
             }
         }
         for tailer in self.tailers.values_mut() {
@@ -88,15 +94,27 @@ mod tests {
         std::fs::write(subagents.join("agent-abc.forked-skill.json"), "{}").unwrap();
         let mut files = AgentFiles::new(&dir.join("sess.jsonl"));
         let first = files.poll();
-        assert_eq!(first.new_agents.len(), 1);
-        let (id, meta) = &first.new_agents[0];
+        assert_eq!(first.agents.len(), 1);
+        let (id, meta) = &first.agents[0];
         assert_eq!(
             (id.as_str(), meta.tool_use_id.as_deref()),
             ("abc", Some("toolu_1"))
         );
         assert_eq!(first.lines, ["one", "two"]);
-        // A second poll sees nothing new, then only what was appended.
+        // A second poll sees no new lines. The agent is not marked finished, so its meta is read again; once the
+        // file says finished it is reported one last time and then left alone.
         assert!(files.poll().lines.is_empty());
+        std::fs::write(
+            subagents.join("agent-abc.meta.json"),
+            r#"{"toolUseId":"toolu_1","finished":true}"#,
+        )
+        .unwrap();
+        files.last_scan = None;
+        let done = files.poll();
+        assert_eq!(done.agents.len(), 1);
+        assert_eq!(done.agents[0].1.finished, Some(true));
+        files.last_scan = None;
+        assert!(files.poll().agents.is_empty());
         use std::io::Write;
         std::fs::OpenOptions::new()
             .append(true)
@@ -112,6 +130,6 @@ mod tests {
     fn a_session_without_subagents_is_quietly_empty() {
         let mut files = AgentFiles::new(Path::new("/no/such/session.jsonl"));
         let update = files.poll();
-        assert!(update.new_agents.is_empty() && update.lines.is_empty());
+        assert!(update.agents.is_empty() && update.lines.is_empty());
     }
 }

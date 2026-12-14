@@ -45,6 +45,11 @@ pub struct Decision {
 #[derive(Clone, Debug, Default)]
 pub struct AgentMeta {
     pub tool_use_id: Option<String>,
+    pub description: String,
+    // "general-purpose", "web-fetch", ...
+    pub kind: String,
+    // None when the file does not say; the parent call's own state is used then.
+    pub finished: Option<bool>,
 }
 
 impl AgentMeta {
@@ -52,8 +57,21 @@ impl AgentMeta {
         let v: Value = serde_json::from_str(text).unwrap_or_default();
         Self {
             tool_use_id: v["toolUseId"].as_str().map(str::to_string),
+            description: v["description"].as_str().map(scrub).unwrap_or_default(),
+            kind: v["agentType"].as_str().map(scrub).unwrap_or_default(),
+            finished: v["finished"].as_bool(),
         }
     }
+}
+
+// What the list and the details view say about a call that started a subagent.
+#[derive(Clone, Debug)]
+pub struct AgentInfo {
+    pub kind: String,
+    pub description: String,
+    pub running: bool,
+    pub usage: Usage,
+    pub calls: usize,
 }
 
 // One line of the call list as displayed: subagent calls sit under the call that started them.
@@ -113,6 +131,8 @@ pub struct Call {
     pub agent: Option<String>,
     // Set on the call that started a subagent, once its result says which agent it was.
     pub agent_result: Option<String>,
+    // The kind of agent, from the same result.
+    pub agent_type: Option<String>,
     // Prompt rows carry how long the turn they started took.
     turn_ms: Option<i64>,
     start: Option<DateTime<Utc>>,
@@ -129,6 +149,8 @@ pub struct Calls {
     // A message's usage repeats on each of its content blocks; what was counted per message id.
     counted: HashMap<String, Tokens>,
     pub agents: HashMap<String, AgentMeta>,
+    // What each subagent used, from the usage on its own lines.
+    agent_usage: HashMap<String, Usage>,
 }
 
 impl Calls {
@@ -215,23 +237,113 @@ impl Calls {
         self.agents.insert(id.to_string(), meta);
     }
 
-    // The subagent that call `i` started, known from its own result or from the agent's meta file.
-    pub fn agent_started_by(&self, i: usize) -> Option<&str> {
-        let call = &self.list[i];
-        if let Some(agent) = &call.agent_result {
-            return Some(agent);
-        }
-        self.agents
+    // Which call started which subagent. Exact when the call's own result names the agent or the agent's meta file
+    // names the call. An agent still running in the background has neither yet, so it is attached by best guess:
+    // to the latest Agent, Task or Skill call that began before the agent's first call and has no agent so far.
+    fn claims(&self) -> HashMap<usize, String> {
+        let mut claims: HashMap<usize, String> = HashMap::new();
+        for (i, call) in self
+            .list
             .iter()
-            .find(|(_, m)| m.tool_use_id.as_deref() == Some(call.id.as_str()))
-            .map(|(id, _)| id.as_str())
+            .enumerate()
+            .filter(|(_, c)| c.agent.is_none())
+        {
+            let by_meta = || {
+                self.agents
+                    .iter()
+                    .find(|(_, m)| m.tool_use_id.as_deref() == Some(call.id.as_str()))
+                    .map(|(id, _)| id.as_str())
+            };
+            if let Some(agent) = call.agent_result.as_deref().or_else(by_meta) {
+                claims.insert(i, agent.to_string());
+            }
+        }
+        let taken: HashSet<&str> = claims.values().map(String::as_str).collect();
+        // Each loose agent with the time of its first call, earliest first.
+        let mut loose: Vec<(&str, DateTime<Utc>)> = Vec::new();
+        for call in &self.list {
+            let Some(agent) = call.agent.as_deref().filter(|a| !taken.contains(a)) else {
+                continue;
+            };
+            if let Some(start) = call
+                .start
+                .filter(|_| !loose.iter().any(|(a, _)| *a == agent))
+            {
+                loose.push((agent, start));
+            }
+        }
+        loose.sort_by_key(|(_, start)| *start);
+        let guesses: Vec<(usize, String)> = loose
+            .iter()
+            .filter_map(|(agent, start)| {
+                let parent = self
+                    .list
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, c)| {
+                        c.agent.is_none()
+                            && !claims.contains_key(i)
+                            && matches!(c.name.as_str(), "Agent" | "Task" | "Skill")
+                            && c.start.is_some_and(|s| s <= *start)
+                    })
+                    .map(|(i, _)| i)
+                    .next_back()?;
+                Some((parent, agent.to_string()))
+            })
+            .collect();
+        // Applied after all are chosen, so two agents never pick the same call within one pass.
+        for (parent, agent) in guesses {
+            claims.entry(parent).or_insert(agent);
+        }
+        claims
     }
 
     // The call that started the subagent which made call `i`.
     pub fn parent_of(&self, i: usize) -> Option<usize> {
         let agent = self.list[i].agent.as_deref()?;
-        (0..self.list.len())
-            .find(|&p| self.list[p].agent.is_none() && self.agent_started_by(p) == Some(agent))
+        self.claims()
+            .into_iter()
+            .find(|(_, a)| a == agent)
+            .map(|(parent, _)| parent)
+    }
+
+    // Still working? The agent's meta file says when it knows; otherwise its parent call being open is the best sign.
+    fn agent_running(&self, parent: &Call, agent: &str) -> bool {
+        match self.agents.get(agent).and_then(|m| m.finished) {
+            Some(finished) => !finished,
+            None => parent.status == Status::Running,
+        }
+    }
+
+    // For each call that started a subagent: its kind, state, size and what it used.
+    pub fn agent_infos(&self) -> HashMap<usize, AgentInfo> {
+        let calls_by_agent = self.list.iter().filter_map(|c| c.agent.as_deref()).fold(
+            HashMap::<&str, usize>::new(),
+            |mut counts, agent| {
+                *counts.entry(agent).or_default() += 1;
+                counts
+            },
+        );
+        self.claims()
+            .into_iter()
+            .map(|(i, agent)| {
+                let call = &self.list[i];
+                let meta = self.agents.get(&agent).cloned().unwrap_or_default();
+                let kind = if meta.kind.is_empty() {
+                    call.agent_type.clone().unwrap_or_default()
+                } else {
+                    meta.kind.clone()
+                };
+                let info = AgentInfo {
+                    kind,
+                    description: meta.description.clone(),
+                    running: self.agent_running(call, &agent),
+                    usage: self.agent_usage.get(&agent).copied().unwrap_or_default(),
+                    calls: calls_by_agent.get(agent.as_str()).copied().unwrap_or(0),
+                };
+                (i, info)
+            })
+            .collect()
     }
 
     // The list as shown: each subagent's calls right under the call that started it. A finished agent starts folded
@@ -243,22 +355,26 @@ impl Calls {
                 by_agent.entry(agent).or_default().push(i);
             }
         }
+        let claims = self.claims();
         let mut claimed: HashSet<&str> = HashSet::new();
         let mut rows = Vec::with_capacity(self.list.len());
         for (i, call) in self.list.iter().enumerate() {
             if call.agent.is_some() {
                 continue;
             }
-            let kids: &[usize] = self
-                .agent_started_by(i)
-                .and_then(|agent| by_agent.get_key_value(agent))
+            let kids: &[usize] = claims
+                .get(&i)
+                .and_then(|agent| by_agent.get_key_value(agent.as_str()))
                 .map(|(agent, kids)| {
                     claimed.insert(agent);
                     kids.as_slice()
                 })
                 .unwrap_or(&[]);
-            let collapsed =
-                !kids.is_empty() && ((call.status != Status::Running) ^ toggled.contains(&call.id));
+            // A finished agent starts folded and a working one open; the user's toggle flips either.
+            let working = claims
+                .get(&i)
+                .is_some_and(|agent| self.agent_running(call, agent));
+            let collapsed = !kids.is_empty() && (!working ^ toggled.contains(&call.id));
             rows.push(RowInfo {
                 index: i,
                 depth: 0,
@@ -328,6 +444,12 @@ impl Calls {
         }
         let model = v["message"]["model"].as_str().unwrap_or("");
         self.meta.usage.add(fresh, model);
+        if let Some(agent) = v["agentId"].as_str() {
+            self.agent_usage
+                .entry(agent.to_string())
+                .or_default()
+                .add(fresh, model);
+        }
         // The turn belongs to the latest prompt.
         if let Some(prompt) = self.list.iter_mut().rev().find(|c| c.kind == Kind::Prompt) {
             prompt.usage.add(fresh, model);
@@ -436,6 +558,7 @@ impl Calls {
         call.end = at;
         if let Some(agent) = v["toolUseResult"]["agentId"].as_str() {
             call.agent_result = Some(agent.to_string());
+            call.agent_type = v["toolUseResult"]["agentType"].as_str().map(scrub);
         }
         let raw = result_text(&item["content"]);
         call.live_path = live_path(&raw);
@@ -857,6 +980,7 @@ mod tests {
             "ag1",
             AgentMeta {
                 tool_use_id: Some("t2".into()),
+                ..Default::default()
             },
         );
         c.feed(&use_line("t3", "Bash", None));
@@ -898,6 +1022,176 @@ mod tests {
         assert_eq!(
             rows.iter().map(|r| (r.index, r.depth)).collect::<Vec<_>>(),
             [(1, 0), (0, 1)]
+        );
+    }
+
+    fn stamped_use(id: &str, name: &str, agent: Option<&str>, at: &str, out: u64) -> String {
+        let extra = agent.map_or(String::new(), |a| {
+            format!(r#","agentId":"{a}","isSidechain":true"#)
+        });
+        format!(
+            r#"{{"type":"assistant","uuid":"u-{id}","timestamp":"{at}"{extra},"message":{{"id":"m-{id}","model":"claude-sonnet-5-5","usage":{{"input_tokens":10,"output_tokens":{out}}},"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{{"prompt":"p"}}}}]}}}}"#
+        )
+    }
+
+    fn stamped_result(id: &str, agent: Option<&str>) -> String {
+        let extra = agent.map_or(String::new(), |a| {
+            format!(r#","toolUseResult":{{"agentId":"{a}","agentType":"web-fetch"}}"#)
+        });
+        format!(
+            r#"{{"type":"user","uuid":"r-{id}"{extra},"message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"ok"}}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn a_background_agent_attaches_to_the_latest_open_agent_call_before_it_started() {
+        let mut c = Calls::default();
+        // An agent that finished earlier is claimed exactly through its call's result.
+        c.feed(&stamped_use(
+            "t1",
+            "Agent",
+            None,
+            "2026-12-12T10:00:00.000Z",
+            1,
+        ));
+        c.feed(&stamped_result("t1", Some("old")));
+        c.feed(&stamped_use(
+            "s0",
+            "Read",
+            Some("old"),
+            "2026-12-12T10:00:02.000Z",
+            1,
+        ));
+        // A background agent: its call returned at once with no agent id, and the agent's own calls follow.
+        c.feed(&stamped_use(
+            "t2",
+            "Agent",
+            None,
+            "2026-12-12T10:01:00.000Z",
+            1,
+        ));
+        c.feed(&stamped_result("t2", None));
+        c.feed(&stamped_use(
+            "s1",
+            "Grep",
+            Some("new"),
+            "2026-12-12T10:01:05.000Z",
+            40,
+        ));
+        // Its meta file says it is still working, so it is open under its parent.
+        c.register_agent(
+            "new",
+            AgentMeta {
+                finished: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(c.parent_of(1), Some(0));
+        assert_eq!(c.parent_of(3), Some(2));
+        // The nesting follows: the new agent's call sits under t2, not at the end of the list.
+        let rows: Vec<(usize, u8)> = c
+            .rows(&HashSet::new())
+            .iter()
+            .map(|r| (r.index, r.depth))
+            .collect();
+        assert!(rows.windows(2).any(|w| w == [(2, 0), (3, 1)]), "{rows:?}");
+    }
+
+    #[test]
+    fn an_agent_with_no_call_before_it_is_not_guessed_onto_anything() {
+        let mut c = Calls::default();
+        c.feed(&stamped_use(
+            "s1",
+            "Grep",
+            Some("early"),
+            "2026-12-12T10:00:00.000Z",
+            1,
+        ));
+        c.feed(&stamped_use(
+            "t1",
+            "Agent",
+            None,
+            "2026-12-12T10:05:00.000Z",
+            1,
+        ));
+        assert_eq!(c.parent_of(0), None);
+    }
+
+    #[test]
+    fn an_agent_knows_whether_it_is_running_what_it_is_and_what_it_used() {
+        let mut c = Calls::default();
+        c.feed(&stamped_use(
+            "t1",
+            "Agent",
+            None,
+            "2026-12-12T10:00:00.000Z",
+            1,
+        ));
+        c.feed(&stamped_result("t1", Some("ag")));
+        c.feed(&stamped_use(
+            "s1",
+            "Read",
+            Some("ag"),
+            "2026-12-12T10:00:02.000Z",
+            40,
+        ));
+        c.feed(&stamped_use(
+            "s2",
+            "Grep",
+            Some("ag"),
+            "2026-12-12T10:00:03.000Z",
+            60,
+        ));
+        // The call's result came back, but the agent's own meta says it is still going.
+        c.register_agent(
+            "ag",
+            AgentMeta {
+                finished: Some(false),
+                ..Default::default()
+            },
+        );
+        let info = c.agent_infos().remove(&0).unwrap();
+        assert!(info.running);
+        assert_eq!(info.calls, 2);
+        assert_eq!(info.usage.tokens.output, 100);
+        // The kind falls back to the one in the call's result while the meta file has none.
+        assert_eq!(info.kind, "web-fetch");
+        c.register_agent(
+            "ag",
+            AgentMeta {
+                finished: Some(true),
+                kind: "general-purpose".into(),
+                ..Default::default()
+            },
+        );
+        let info = c.agent_infos().remove(&0).unwrap();
+        assert!(!info.running);
+        assert_eq!(info.kind, "general-purpose");
+        // With no word from the meta file, a finished parent call means a finished agent.
+        c.register_agent("ag", AgentMeta::default());
+        assert!(!c.agent_infos()[&0].running);
+        // A running agent opens by default and a finished one folds.
+        c.register_agent(
+            "ag",
+            AgentMeta {
+                finished: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            c.rows(&HashSet::new())[0].fold.map(|f| f.collapsed),
+            Some(false)
+        );
+        c.register_agent(
+            "ag",
+            AgentMeta {
+                finished: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            c.rows(&HashSet::new())[0].fold.map(|f| f.collapsed),
+            Some(true)
         );
     }
 }

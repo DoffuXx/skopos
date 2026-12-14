@@ -2,6 +2,15 @@
 
 All notable changes to Skopos are listed here. The format follows [Keep a Changelog](https://keepachangelog.com), and the project uses [semantic versioning](https://semver.org) (pre-1.0, so a minor version may change behavior).
 
+## [Unreleased]
+
+### Added
+- **Subagent details.** A call that started a subagent shows its cost and `⟳ running` on its row, and its details open with the agent's kind, state, description, call count and token cost, followed by the prompt it was given and the result it handed back as readable Markdown.
+- **Running agents attach sooner.** A background agent is placed under its parent as soon as it starts, by best guess, instead of at the end of the list until its result arrives. A running agent stays open and a finished one folds.
+
+### Changed
+- Per-agent token and cost figures come from the usage on the agent's own lines, and the agent's meta file is re-read until it says it has finished.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added

@@ -116,7 +116,21 @@ Claude Code writes each subagent's calls to its own file, `<session>/subagents/a
   ╰─✓ 0.2s  ↳SubagentHandback
 ```
 
-A subagent that is still running is open, so you can watch it work. Once it finishes it folds to `▸ 2 calls`, because a long one (hundreds of calls) would bury the main thread. `l` unfolds it and `h` folds it again; on one of its calls, `h` folds the parent and moves up to it. Calls from an agent that no call has claimed yet (a background agent that is still starting) are listed at the end.
+A subagent that is still running is open, so you can watch it work. Once it finishes it folds to `▸ 2 calls`, because a long one (hundreds of calls) would bury the main thread. `l` unfolds it and `h` folds it again; on one of its calls, `h` folds the parent and moves up to it. A call that started a subagent says what it cost (`▸ 3 calls · ~$0.02`) and `⟳ running` while the agent is still working. Its details open with the agent's kind and state, its description, how many calls it made and what it used, then the prompt it was given and what it handed back, both as readable text:
+
+```
+ agent · general-purpose ▶ ✓ finished ▶
+Scan docs for stale examples
+3 calls · 72.3k tokens · ~$0.02
+
+── prompt ──
+Check docs/checkout.md against src/checkout.ts and list examples that no longer match.
+
+── result ──
+Found 2 stale examples in docs/checkout.md: …
+```
+
+A background agent has no result yet, so it is attached to the latest Agent, Task or Skill call that began before the agent's first call, as a best guess that the exact link replaces once the result arrives. An agent that started before any such call is listed at the end instead.
 
 ## Tokens and cost
 
@@ -193,7 +207,7 @@ vhs examples/gruvbox.tape && rm docs/gruvbox.gif
 ## Limits
 
 - Error and warning coloring is a keyword heuristic, so an unusual log format may be missed or over-colored.
-- Cost is an estimate (see above), and a subagent that is not linked to a call yet is shown at the end of the list instead of under its parent.
+- Cost is an estimate (see above). A running background agent is attached to its parent by best guess, so with several started at once it can land under the wrong call until their results arrive.
 - Mouse support takes over the terminal's own text selection; use `m` to switch it off, or hold Shift while dragging in most terminals.
 - The rail shows what the command says, not what each stage printed: the transcript only keeps the final output.
 - A command with unbalanced quotes or brackets, or one that ends on a dangling operator, is shown as written. A here-document with no closing line is taken to run to the end of the command, as a shell would.

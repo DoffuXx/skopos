@@ -54,7 +54,7 @@ use std::{
 };
 use tail::{LiveOutput, Tailer};
 use theme::Theme;
-use ui::{Look, ask_lines, detail_text, row, view_text};
+use ui::{Look, agent_note, ask_lines, detail_text, row, view_text};
 use unicode_width::UnicodeWidthStr;
 
 const SCROLL_STEP: u16 = 10;
@@ -286,7 +286,7 @@ impl App {
                 }
             }
             let update = self.agents.poll();
-            for (id, meta) in update.new_agents {
+            for (id, meta) in update.agents {
                 self.calls.register_agent(&id, meta);
             }
             for line in update.lines {
@@ -373,9 +373,13 @@ impl App {
         {
             self.state.select(Some(parent));
         }
+        let agents = self.calls.agent_infos();
         let items: Vec<ListItem> = rows
             .iter()
-            .map(|r| row(&self.calls.list[r.index], &self.look, r))
+            .map(|r| {
+                let note = agents.get(&r.index).map(|a| agent_note(a, &self.look));
+                row(&self.calls.list[r.index], &self.look, r, note.as_deref())
+            })
             .collect();
         let problems = problems::count(&self.calls.list);
         let flagged = if problems > 0 {
@@ -426,12 +430,19 @@ impl App {
         let is_live = live.is_some();
         let detail = match call {
             Some(call) => {
-                // Running and live calls change every frame, so only finished ones are cached.
-                let cacheable = live.is_none() && call.status != Status::Running;
+                let agent = selected.and_then(|i| agents.get(&i));
+                // Running and live calls change every frame, so only finished ones are cached. So does a
+                // subagent that is still working.
+                let cacheable = live.is_none()
+                    && call.status != Status::Running
+                    && !agent.is_some_and(|a| a.running);
                 let key = (selected.unwrap_or(0), call.output.len(), right.width);
                 let width = usize::from(right.width.saturating_sub(2));
                 cached(&mut self.cache, key, cacheable, || {
-                    rows::wrap(detail_text(call, live, &self.hl, &self.look, width), width)
+                    rows::wrap(
+                        detail_text(call, live, &self.hl, &self.look, width, agent),
+                        width,
+                    )
                 })
             }
             None => Text::from("no calls yet").dim(),
@@ -473,11 +484,17 @@ impl App {
             ..area
         };
         let live = live_output(call);
-        let cacheable = live.is_none() && call.status != Status::Running;
+        let agents = self.calls.agent_infos();
+        let agent = agents.get(&index);
+        let cacheable =
+            live.is_none() && call.status != Status::Running && !agent.is_some_and(|a| a.running);
         let key = (index, call.output.len(), area.width);
         let width = usize::from(area.width.saturating_sub(2));
         let mut text = cached(&mut self.view_cache, key, cacheable, || {
-            rows::wrap(view_text(call, live, &self.hl, &self.look, width), width)
+            rows::wrap(
+                view_text(call, live, &self.hl, &self.look, width, agent),
+                width,
+            )
         });
         // The answer is not cached: it changes when a reply lands, and it is short.
         if let Some(ask) = self.asks.get(&index) {

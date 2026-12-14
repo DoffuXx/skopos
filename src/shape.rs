@@ -104,6 +104,10 @@ fn shaped(
     if call.name == "Read" {
         return read_lines(call, head, hl);
     }
+    // A subagent hands back prose, usually Markdown.
+    if matches!(call.name.as_str(), "Agent" | "Task") {
+        return md::render(head, width, hl, look);
+    }
     // MCP tools (browser, database, ...) answer in Markdown, with fenced JSON and headings.
     if call.name.starts_with("mcp__") && looks_markdown(head) {
         return md::render(head, width, hl, look);
