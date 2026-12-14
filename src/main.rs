@@ -8,6 +8,7 @@ mod parse;
 mod picker;
 mod pipeline;
 mod rows;
+mod settings;
 mod shape;
 mod tail;
 mod theme;
@@ -27,6 +28,7 @@ use ratatui::{
     text::Text,
     widgets::{Block, List, ListItem, ListState, Paragraph},
 };
+use settings::{MAX_SPLIT, MIN_SPLIT, Settings};
 use std::{
     collections::HashMap,
     io::Write,
@@ -93,7 +95,14 @@ fn main() -> color_eyre::Result<()> {
         }
         Err(message) => return Err(eyre!("{message}\n\n{USAGE}")),
     };
-    let theme = Theme::load(options.theme.as_deref()).map_err(|e| eyre!(e))?;
+    let settings = Settings::load();
+    // --theme and SKOPOS_THEME win, then the user's theme.toml, then what `t` last picked.
+    let remembered = settings
+        .theme
+        .clone()
+        .filter(|_| !theme::has_config_theme());
+    let choice = options.theme.clone().or(remembered);
+    let theme = Theme::load(choice.as_deref()).map_err(|e| eyre!(e))?;
     let icons = if options.plain {
         Icons::plain()
     } else {
@@ -108,16 +117,12 @@ fn main() -> color_eyre::Result<()> {
         .iter()
         .position(|name| Theme::builtin(name).as_ref() == Some(&theme));
     let terminal = ratatui::init();
-    let result = App::new(
-        path,
-        Look {
-            icons,
-            theme,
-            flow: true,
-        },
-        theme_index,
-    )
-    .run(terminal);
+    let look = Look {
+        icons,
+        theme,
+        flow: settings.flow.unwrap_or(true),
+    };
+    let result = App::new(path, &settings, look, theme_index).run(terminal);
     ratatui::restore();
     result
 }
@@ -176,7 +181,7 @@ struct App {
 }
 
 impl App {
-    fn new(path: PathBuf, look: Look, theme_index: Option<usize>) -> Self {
+    fn new(path: PathBuf, settings: &Settings, look: Look, theme_index: Option<usize>) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
             tailer: Tailer::new(path.clone()),
@@ -204,9 +209,9 @@ impl App {
             rx,
             picker: None,
             theme_index,
-            split: 40,
-            swapped: false,
-            stacked: false,
+            split: settings.split(),
+            swapped: settings.swapped.unwrap_or(false),
+            stacked: settings.stacked.unwrap_or(false),
             follow: true,
             running: true,
         }
@@ -621,6 +626,18 @@ impl App {
         self.toast = Some((message, Instant::now()));
     }
 
+    // Remembers the layout, flow view and built-in theme for the next run.
+    fn save_settings(&self) {
+        Settings {
+            theme: self.theme_index.map(|i| Theme::NAMES[i].to_string()),
+            split: Some(self.split),
+            swapped: Some(self.swapped),
+            stacked: Some(self.stacked),
+            flow: Some(self.look.flow),
+        }
+        .save();
+    }
+
     // Flow view on: pipelines as a rail and CI logs with a step strip. Off: the plain command and cleaned log.
     fn toggle_flow(&mut self) {
         self.look.flow = !self.look.flow;
@@ -628,6 +645,7 @@ impl App {
         self.view_cache = None;
         let state = if self.look.flow { "on" } else { "off" };
         self.toast = Some((format!("flow view {state}"), Instant::now()));
+        self.save_settings();
     }
 
     fn cycle_theme(&mut self) {
@@ -643,6 +661,7 @@ impl App {
         self.cache = None;
         self.view_cache = None;
         self.toast = Some((format!("theme: {name}"), Instant::now()));
+        self.save_settings();
     }
 
     fn on_search_key(&mut self, code: KeyCode) {
@@ -761,10 +780,22 @@ impl App {
                 self.scroll = self.scroll.saturating_sub(SCROLL_STEP)
             }
             KeyCode::Char('y') => self.copy_selected(),
-            KeyCode::Char('[') => self.split = self.split.saturating_sub(5).max(20),
-            KeyCode::Char(']') => self.split = (self.split + 5).min(80),
-            KeyCode::Char('s') => self.swapped = !self.swapped,
-            KeyCode::Char('o') => self.stacked = !self.stacked,
+            KeyCode::Char('[') => {
+                self.split = self.split.saturating_sub(5).max(MIN_SPLIT);
+                self.save_settings();
+            }
+            KeyCode::Char(']') => {
+                self.split = (self.split + 5).min(MAX_SPLIT);
+                self.save_settings();
+            }
+            KeyCode::Char('s') => {
+                self.swapped = !self.swapped;
+                self.save_settings();
+            }
+            KeyCode::Char('o') => {
+                self.stacked = !self.stacked;
+                self.save_settings();
+            }
             KeyCode::Enter if self.state.selected().is_some() => {
                 // New rows must not swap the call out from under an open view.
                 self.follow = false;

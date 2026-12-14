@@ -258,12 +258,22 @@ struct ThemeFile {
     selection: Option<String>,
 }
 
-fn config_path() -> Option<PathBuf> {
+// ~/.config/skopos (or $XDG_CONFIG_HOME/skopos): where the theme file and the remembered settings live.
+pub fn config_dir() -> Option<PathBuf> {
     let base = match std::env::var_os("XDG_CONFIG_HOME") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
     };
-    Some(base.join("skopos/theme.toml"))
+    Some(base.join("skopos"))
+}
+
+fn config_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("theme.toml"))
+}
+
+// A theme.toml is the user's own choice, so a remembered built-in theme must not override it.
+pub fn has_config_theme() -> bool {
+    config_path().is_some_and(|path| path.is_file())
 }
 
 #[cfg(test)]
