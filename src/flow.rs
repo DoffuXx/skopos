@@ -1,7 +1,7 @@
 use crate::{
     highlight::Highlighter,
     parse::{Call, Status},
-    pipeline::{self, CiLog, Piece, StepState},
+    pipeline::{self, CiLog, Heredoc, Piece, StepState},
     theme::Rgb,
     ui::Look,
 };
@@ -14,6 +14,8 @@ use unicode_width::UnicodeWidthStr;
 // Dark text on a colored chip reads on every theme, light or dark.
 const INK: Rgb = Rgb(0x1e, 0x1e, 0x2e);
 const MAX_STEP_NAME: usize = 28;
+// A long here-document (a whole file written from a heredoc) shows this many lines, then says how many more.
+const MAX_DOC_LINES: usize = 40;
 
 pub struct Chip {
     pub label: String,
@@ -134,8 +136,16 @@ pub fn rail(pieces: &[Piece], call: &Call, hl: &Highlighter, look: &Look) -> Vec
     let dim = fg(t.dim);
     let note_style = dim.add_modifier(Modifier::ITALIC);
     let stages = pieces.len();
+    let piped = pieces.iter().any(|p| matches!(p.op, "|" | "|&"));
+    let what = if stages == 1 {
+        "command".to_string()
+    } else if piped {
+        format!("pipeline · {stages} stages")
+    } else {
+        format!("script · {stages} commands")
+    };
     let heading = Chip {
-        label: format!("{}pipeline · {stages} stages", icons.flow_link),
+        label: format!("{}{what}", icons.flow_link),
         bg: t.aqua,
     };
     let mut lines = chips(&[heading], usize::MAX, look);
@@ -157,13 +167,24 @@ pub fn rail(pieces: &[Piece], call: &Call, hl: &Highlighter, look: &Look) -> Vec
             Span::raw(" "),
             Span::styled(icons.stage(&piece.text), fg(t.purple)),
         ];
-        let highlighted = syntax
-            .map(|s| hl.lines(&piece.text, s))
-            .and_then(|l| l.into_iter().next());
-        match highlighted {
-            Some(line) => spans.extend(line.spans),
-            None => spans.push(Span::raw(piece.text.clone())),
+        // A stage can span lines (a quoted multi-line argument, a `\` continuation): the rest hang under the first.
+        let mut text_lines: Vec<Vec<Span<'static>>> = match syntax {
+            Some(syntax) => hl
+                .lines(&piece.text, syntax)
+                .into_iter()
+                .map(|l| l.spans)
+                .collect(),
+            None => piece
+                .text
+                .lines()
+                .map(|l| vec![Span::raw(l.to_string())])
+                .collect(),
+        };
+        if text_lines.is_empty() {
+            text_lines.push(Vec::new());
         }
+        let rest = text_lines.split_off(1);
+        spans.extend(text_lines.remove(0));
         let notes: Vec<String> = meaning
             .map(str::to_string)
             .into_iter()
@@ -176,6 +197,14 @@ pub fn rail(pieces: &[Piece], call: &Call, hl: &Highlighter, look: &Look) -> Vec
             ));
         }
         lines.push(Line::from(spans));
+        for more in rest {
+            let mut line = vec![Span::styled("│     ", dim)];
+            line.extend(more);
+            lines.push(Line::from(line));
+        }
+        for doc in &piece.docs {
+            lines.extend(doc_block(doc, &piece.text, hl, look));
+        }
     }
     let (mark, color, verdict) = match call.status {
         Status::Ok => (icons.ok, t.green, "done"),
@@ -198,6 +227,52 @@ pub fn rail(pieces: &[Piece], call: &Call, hl: &Highlighter, look: &Look) -> Vec
         Span::styled(result, fg(color)),
     ]));
     lines
+}
+
+// A here-document drawn as a bracketed block under its stage, highlighted in the language it is written in.
+fn doc_block(doc: &Heredoc, stage: &str, hl: &Highlighter, look: &Look) -> Vec<Line<'static>> {
+    let dim = Style::new().fg(look.theme.dim.color());
+    let note = dim.add_modifier(Modifier::ITALIC);
+    let lang = pipeline::doc_language(stage, &doc.tag);
+    let syntax = lang
+        .as_deref()
+        .and_then(|ext| hl.by_extension(ext))
+        .or_else(|| hl.detect(&doc.body));
+    let body: Vec<&str> = doc.body.lines().collect();
+    let what = if doc.as_argument {
+        "text passed as an argument"
+    } else {
+        "here-document"
+    };
+    let size = if body.is_empty() {
+        "empty".to_string()
+    } else {
+        count(body.len(), "line")
+    };
+    let language = lang.map(|l| format!(" · {l}")).unwrap_or_default();
+    let mut out = vec![Line::from(vec![
+        Span::styled("│   ", dim),
+        Span::styled(format!("╭─ {what} ‹{}›{language} · {size}", doc.tag), note),
+    ])];
+    let shown = &body[..body.len().min(MAX_DOC_LINES)];
+    let highlighted = syntax.map(|s| hl.lines(&(shown.join("\n") + "\n"), s));
+    for (n, raw) in shown.iter().enumerate() {
+        let mut spans = vec![Span::styled("│   │ ", dim)];
+        match highlighted.as_ref().and_then(|h| h.get(n)) {
+            Some(line) => spans.extend(line.spans.clone()),
+            None => spans.push(Span::raw(raw.to_string())),
+        }
+        out.push(Line::from(spans));
+    }
+    if body.len() > MAX_DOC_LINES {
+        let more = format!("… {} more lines", body.len() - MAX_DOC_LINES);
+        out.push(Line::from(vec![
+            Span::styled("│   │ ", dim),
+            Span::styled(more, note),
+        ]));
+    }
+    out.push(Line::from(Span::styled("│   ╰─", dim)));
+    out
 }
 
 fn count(n: usize, noun: &str) -> String {

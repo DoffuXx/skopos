@@ -170,6 +170,13 @@ Down
 Down
 Sleep 3s
 
+# here-documents: a file written from a heredoc, and a commit message lifted out of its quotes
+Down
+Sleep 3s
+Down
+Down
+Sleep 3.5s
+
 # tab steps to the next older chat, shift+tab back
 Tab
 Sleep 1.8s

@@ -146,6 +146,13 @@ A GitHub Actions log gets a strip of steps, colored by result, with how long eac
 
 ![A CI log with a strip of steps, green for passed, red for failed](docs/flow-ci.png)
 
+Here-documents are lifted out of the command and drawn as a block under the stage they feed, highlighted in the language they are written in (taken from the file they are written to, the command reading them, or their tag):
+
+- `cat > config.json <<'EOF' … EOF` shows `cat > config.json` with the JSON underneath.
+- `python3 - <<EOF … EOF` shows the Python, and any command after it follows as the next stage.
+- `git commit -m "$(cat <<'EOF' … EOF)"` shows `git commit -m "…"` with the message as its own block, instead of a wall of quoted text.
+- A multi-line script is one stage per line, with comments kept. A body longer than 40 lines shows how many more there are.
+
 Press `v` to switch the flow view off and see the plain command and cleaned log instead. The look needs a [Nerd Font](https://www.nerdfonts.com) for the arrows and glyphs; with `--plain` the arrows become `▶` and the glyphs are dropped, and everything still lines up.
 
 ## Ask Claude
@@ -189,7 +196,7 @@ vhs examples/gruvbox.tape && rm docs/gruvbox.gif
 - Cost is an estimate (see above), and a subagent that is not linked to a call yet is shown at the end of the list instead of under its parent.
 - Mouse support takes over the terminal's own text selection; use `m` to switch it off, or hold Shift while dragging in most terminals.
 - The rail shows what the command says, not what each stage printed: the transcript only keeps the final output.
-- Command splitting handles one-line commands only; heredocs, multi-line scripts and anything with unbalanced quotes are left as written.
+- A command with unbalanced quotes or brackets, or one that ends on a dangling operator, is shown as written. A here-document with no closing line is taken to run to the end of the command, as a shell would.
 - A table is drawn only when every line fits the header's columns, so a ragged or wrapped listing stays plain text. CI cleanup recognizes GitHub Actions logs only.
 - Search covers the details view only, and a match split across a wrapped line break is not found.
 - Images are described, not displayed.

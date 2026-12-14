@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to Skopos are listed here. The format follows [Keep a Changelog](https://keepachangelog.com), and the project uses [semantic versioning](https://semver.org) (pre-1.0, so a minor version may change behavior).
+
+## [0.3.0] - 2026-12-14
+
+### Added
+- **Flow view.** A shell pipeline or `&&` chain is drawn as a rail: a glyph per stage, a connector for how the stage is reached (`▶` data flows, `✓` on success, `✗` on failure), notes for what it does to the data (`2>&1`, `>`, `>>`, `/dev/null`, `tee`, `<`) and a result node with the call's status and output size. A GitHub Actions log gets a strip of colored step chips with durations. Nerd Font glyphs, with plain fallbacks. `v` switches it off.
+- **Here-documents and multi-line scripts.** `<<'EOF' … EOF` bodies are drawn as highlighted blocks under their stage, and the `$(cat <<'EOF' … )` commit-message pattern is lifted out of its quotes. A multi-line script is one stage per line, comments kept.
+- **Column output as tables.** `ps aux`, `docker ps`, `kubectl get` and similar listings are drawn as tables, with empty cells kept in place.
+- **CI log cleanup.** GitHub Actions logs lose their timestamps, steps get headers, `##[group]` blocks are indented and `##[error]` / `##[warning]` lines are marked.
+- **Problems view** (`!`): every failed, blocked or interrupted call with the line that says why. `e` / `E` step through them, and the list title shows `⚠ N`.
+- **Subagent nesting.** Calls from subagents (written by Claude Code to `<session>/subagents/agent-<id>.jsonl`) are shown under the call that started them. Finished agents fold to `▸ N calls`; `h` / `l` fold and unfold.
+- **Tokens and cost.** The footer shows `↑in ↓out ⚡cache · ~$cost`, and a prompt's details show what its turn used. Usage is counted once per message. The dollar figure is an estimate.
+- **Mouse support.** Click to select, double-click to open, wheel to move or scroll, clickable popups. `m` toggles it and `--no-mouse` starts without it.
+- **`?` key help**, scrollbars on the panes.
+- **Remembered settings.** Theme (built-in), pane layout, flow view and mouse are kept in `~/.config/skopos/state.toml`.
+- **Release workflow.** Pushing a `v*` tag builds Linux, macOS and Windows archives with checksums and attaches them to the release.
+- An Install section in the README, and a re-recorded demo.
+
+### Changed
+- The footer shows short hints on the left and stats on the right, and drops whole hints when short of room instead of cutting one in half.
+- Color escape sequences are stripped whole from all output, so `[31m` no longer shows up as text.
+- `t` starts from the theme in use instead of repeating it.
+
+### Security
+- Secret redaction now also covers JWTs, PEM private keys (even truncated), passwords in URLs, Slack, GitLab, npm, Stripe, Google and fine-grained GitHub tokens, and basic auth.
+
+## [0.2.0] - 2026-12-14
+
+### Added
+- Search in the details view (`/`, `n` / `N`) and jumping between error lines (`e` / `E`).
+- Copy the selected output to the clipboard (`y`, through the terminal's OSC 52 escape).
+- Resizable, swappable and stackable panes (`[` `]`, `s`, `o`).
+- A chat picker (`p`) with live filtering, and `Tab` / `Shift+Tab` to step between chats.
+- Seven more themes: nord, dracula, tokyo-night, catppuccin, solarized-dark, solarized-light and one-dark. `t` cycles them.
+
+### Changed
+- Long lines wrap with a `↪` marker on each continuation row.
+- Long logs keep both the start and the end instead of only the start, so the error at the bottom of a build log is no longer cut off.
+
+### Fixed
+- Line numbers in `Read` output are right-aligned. Claude Code does not pad them, so code used to shift right at line 10.
+
+## [0.1.0] - 2026-12-13
+
+### Added
+- First release: a terminal viewer that follows a Claude Code session live, with commands on the left and their output on the right, a details view, syntax highlighting for commands, file reads and diffs, output drawn by its shape (JSON tables, Markdown, colored logs), themes, Nerd Font icons and an "Ask Claude" key. Secrets that look like API keys are redacted before display.
+
+[0.3.0]: https://github.com/DoffuXx/skopos/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/DoffuXx/skopos/releases/tag/v0.2.0
