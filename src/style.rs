@@ -11,7 +11,6 @@ use ratatui::{
 // Spacing: columns of padding inside every frame, and the separators between inline pieces.
 pub const PAD_X: u16 = 1;
 pub const DOT: &str = " · ";
-pub const BAR: &str = "  │  ";
 
 // What a color means, never which color it is.
 #[derive(Clone, Copy)]
@@ -54,14 +53,6 @@ pub fn selected(t: &Theme) -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
-// A small filled label, like the app name in the header.
-pub fn badge(t: &Theme) -> Style {
-    Style::new()
-        .bg(t.aqua.color())
-        .fg(ink(t.aqua))
-        .add_modifier(Modifier::BOLD)
-}
-
 // Text on a filled color: a dark shade of that color on a light one, a light shade on a dark one, so it reads on
 // every theme without a color of its own.
 pub fn ink(on: Rgb) -> Color {
@@ -84,13 +75,28 @@ pub fn rule(t: &Theme, width: usize) -> Line<'static> {
     Line::styled("─".repeat(width), Style::new().fg(t.dim.color()))
 }
 
-// The frame of a pane: rounded, quiet, with room for the text.
-pub fn panel(t: &Theme, title: impl Into<String>) -> Block<'static> {
-    Block::bordered()
+// The frame of a pane: rounded, with room for the text. The pane in use has an accent border and the rest are
+// quiet; `corner` is a right-aligned title for what the session is doing.
+pub fn panel(
+    t: &Theme,
+    title: impl Into<String>,
+    focused: bool,
+    corner: Option<Line<'static>>,
+) -> Block<'static> {
+    let border = if focused {
+        tone(t, Tone::Accent)
+    } else {
+        Style::new().fg(t.dim.color())
+    };
+    let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .padding(Padding::horizontal(PAD_X))
-        .border_style(Style::new().fg(t.dim.color()))
-        .title(Span::styled(title.into(), strong()))
+        .border_style(border)
+        .title(Span::styled(title.into(), strong()));
+    if let Some(corner) = corner {
+        block = block.title(corner);
+    }
+    block
 }
 
 // The frame of a popup: the same shape as a panel, its border in the tone of what it holds, and its keys on the bottom edge.

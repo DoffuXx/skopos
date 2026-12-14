@@ -158,7 +158,7 @@ An array of objects (database rows, API lists) is still a table.
 
 The footer shows what the chat has used so far, subagents included: `↑528.4k ↓289.1k ⚡42.7M`. `↑` is new input plus cache writes, `↓` is output and `⚡` is cache reads. Each prompt row and its details show what that turn used, `u` jumps to the heaviest turn, and `i` opens the session stats.
 
-The header shows the session's cost only when Claude Code wrote it into the transcript itself (`$15.43`, or `$15.43+` when newer messages came after its last snapshot). Skopos does not price tokens on its own, because a guess would not be a number you could trust.
+The top-right frame shows the session's cost only when Claude Code wrote it into the transcript itself (`$15.43`, or `$15.43+` when newer messages came after its last snapshot). Skopos does not price tokens on its own, because a guess would not be a number you could trust.
 
 ## Remembered settings
 

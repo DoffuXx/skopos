@@ -45,7 +45,7 @@ use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Direction, Layout, Margin, Rect},
     style::{Style, Stylize},
-    text::Text,
+    text::{Line, Text},
     widgets::{
         Block, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation,
         ScrollbarState,
@@ -353,8 +353,7 @@ impl App {
             frame.render_widget(Block::new().style(paint), frame.area());
         }
         let strip = u16::from(self.tabs.len() > 1);
-        let [head, tab_strip, main, footer] = Layout::vertical([
-            Constraint::Length(1),
+        let [tab_strip, main, footer] = Layout::vertical([
             Constraint::Length(strip),
             Constraint::Min(0),
             Constraint::Length(1),
@@ -369,14 +368,11 @@ impl App {
             self.tab_cells = cells;
         }
         self.tick = self.tick.wrapping_add(1);
-        frame.render_widget(
-            header::line(&self.calls, &self.look, usize::from(head.width), self.tick),
-            head,
-        );
+        let corner = header::corner(&self.calls, &self.look, self.tick);
         if self.view_open {
-            self.render_view(frame, main);
+            self.render_view(frame, main, corner);
         } else {
-            self.render_panes(frame, main);
+            self.render_panes(frame, main, corner);
         }
         self.render_footer(frame, footer);
         if let Some(picker) = self.picker.as_mut() {
@@ -393,11 +389,20 @@ impl App {
         }
     }
 
-    fn framed(&self, title: String) -> Block<'static> {
-        style::panel(&self.look.theme, title)
+    // A pane frame; the corner (cost, model, live call) is left out when the title and it would not both fit.
+    fn framed(
+        &self,
+        title: String,
+        focused: bool,
+        corner: Option<Line<'static>>,
+        width: u16,
+    ) -> Block<'static> {
+        let room = usize::from(width).saturating_sub(title.width() + 6);
+        let corner = corner.filter(|c| c.width() <= room);
+        style::panel(&self.look.theme, title, focused, corner)
     }
 
-    fn render_panes(&mut self, frame: &mut Frame, main: Rect) {
+    fn render_panes(&mut self, frame: &mut Frame, main: Rect, corner: Option<Line<'static>>) {
         let direction = if self.stacked {
             Direction::Vertical
         } else {
@@ -417,7 +422,6 @@ impl App {
         )
         .areas(main);
         let (left, right) = if self.swapped { (b, a) } else { (a, b) };
-
         let rows = self.calls.rows(&self.toggled);
         // A selected call that got folded away (its subagent finished) moves to the call that owns it.
         if let Some(selected) = self.state.selected()
@@ -457,8 +461,19 @@ impl App {
             " {}{flagged}{filtered} ",
             self.calls.meta.title.as_deref().unwrap_or("commands")
         );
+        // The info sits on the top-right pane (the right one side by side, the upper one stacked), or on the other
+        // pane when that one is too narrow for it.
+        let wants_list = self.stacked != self.swapped;
+        let fits_list = corner
+            .as_ref()
+            .is_some_and(|c| c.width() + title.width() + 6 <= usize::from(left.width));
+        let (list_corner, output_corner) = if wants_list && fits_list {
+            (corner, None)
+        } else {
+            (None, corner)
+        };
         let list = List::new(items)
-            .block(self.framed(title))
+            .block(self.framed(title, true, list_corner, left.width))
             .highlight_style(style::selected(&self.look.theme));
         // The display position of the selection; `self.state` holds the call index, which is not the same
         // once subagent calls are nested or folded.
@@ -472,7 +487,9 @@ impl App {
         frame.render_stateful_widget(list, left, &mut shown);
         self.list_offset = shown.offset();
         if let Some(at) = at {
-            let inner = self.framed(String::new()).inner(left);
+            let inner = self
+                .framed(String::new(), true, None, left.width)
+                .inner(left);
             style::round_selection(
                 frame,
                 &self.look,
@@ -529,7 +546,7 @@ impl App {
         let total = detail.lines.len();
         frame.render_widget(
             Paragraph::new(detail)
-                .block(self.framed(" output ".into()))
+                .block(self.framed(" output ".into(), false, output_corner, right.width))
                 .scroll((self.scroll, 0)),
             right,
         );
@@ -543,7 +560,7 @@ impl App {
         );
     }
 
-    fn render_view(&mut self, frame: &mut Frame, area: Rect) {
+    fn render_view(&mut self, frame: &mut Frame, area: Rect, corner: Option<Line<'static>>) {
         let Some(index) = self.state.selected() else {
             self.view_open = false;
             return;
@@ -587,7 +604,7 @@ impl App {
         let total = text.lines.len();
         frame.render_widget(
             Paragraph::new(text)
-                .block(self.framed(title))
+                .block(self.framed(title, true, corner, area.width))
                 .scroll((self.view_scroll, 0)),
             area,
         );
