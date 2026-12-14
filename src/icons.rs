@@ -11,6 +11,11 @@ pub struct Icons {
     pub branch: &'static str,
     pub model: &'static str,
     pub image: &'static str,
+    pub warn: &'static str,
+    // Flow view: the arrow that joins two chips, the start node of a pipeline, and the heading icon.
+    pub chip_cap: &'static str,
+    pub flow_node: &'static str,
+    pub flow_link: &'static str,
     nerd: bool,
 }
 
@@ -29,6 +34,11 @@ impl Icons {
             branch: "\u{e725} ",
             model: "\u{f2db} ",
             image: "\u{f03e}",
+            warn: "\u{f071}",
+            // Powerline glyphs: the solid right arrow is drawn in one chip's color over the next chip's.
+            chip_cap: "\u{e0b0}",
+            flow_node: "\u{f111}",
+            flow_link: "\u{f0c1} ",
             nerd: true,
         }
     }
@@ -47,7 +57,44 @@ impl Icons {
             branch: "",
             model: "",
             image: "▣",
+            warn: "⚠",
+            chip_cap: "▶",
+            flow_node: "●",
+            flow_link: "",
             nerd: false,
+        }
+    }
+
+    // A glyph for what a pipeline stage does (filter, sort, download...), keyed by its command name.
+    pub fn stage(&self, command: &str) -> &'static str {
+        if !self.nerd {
+            return "";
+        }
+        // Skip env assignments and wrappers: `LANG=C sudo sort` is a sort.
+        let word = command
+            .split_whitespace()
+            .find(|w| !w.contains('=') && !matches!(*w, "sudo" | "time" | "env" | "nice"))
+            .unwrap_or("");
+        match word.rsplit('/').next().unwrap_or(word) {
+            "cat" | "less" | "more" | "tac" | "bat" => "\u{f15b} ",
+            "grep" | "egrep" | "fgrep" | "rg" | "ag" => "\u{f0b0} ",
+            "sort" | "uniq" | "comm" => "\u{f160} ",
+            "head" | "tail" => "\u{f0ca} ",
+            "sed" | "awk" | "cut" | "tr" | "jq" | "xargs" | "paste" => "\u{f0ad} ",
+            "curl" | "wget" => "\u{f019} ",
+            "wc" => "\u{f292} ",
+            "tee" => "\u{f0c7} ",
+            "ls" | "find" | "fd" | "du" | "tree" => "\u{f07b} ",
+            "cd" => "\u{f07c} ",
+            "git" => "\u{f126} ",
+            "docker" | "docker-compose" | "podman" => "\u{e7b0} ",
+            "npm" | "npx" | "node" | "yarn" | "pnpm" | "bun" => "\u{e718} ",
+            "python" | "python3" | "pip" | "pip3" | "uv" => "\u{e73c} ",
+            "cargo" | "rustc" => "\u{e7a8} ",
+            "ps" | "top" | "htop" | "kill" => "\u{f085} ",
+            "make" | "cmake" => "\u{f1b2} ",
+            "echo" | "printf" => "\u{f075} ",
+            _ => "\u{f120} ",
         }
     }
 
@@ -84,6 +131,16 @@ mod tests {
     }
 
     #[test]
+    fn stages_get_a_glyph_by_command_name_ignoring_wrappers_and_paths() {
+        let nerd = Icons::nerd();
+        assert_eq!(nerd.stage("grep -v x"), nerd.stage("/usr/bin/rg x"));
+        assert_eq!(nerd.stage("LANG=C sudo sort -u"), nerd.stage("sort"));
+        assert_ne!(nerd.stage("grep x"), nerd.stage("sort"));
+        assert_eq!(nerd.stage("some-new-tool"), "\u{f120} ");
+        assert_eq!(Icons::plain().stage("grep x"), "");
+    }
+
+    #[test]
     fn plain_uses_no_private_use_glyphs() {
         let plain = Icons::plain();
         let all = [
@@ -95,6 +152,10 @@ mod tests {
             plain.background,
             plain.prompt,
             plain.narration,
+            plain.warn,
+            plain.chip_cap,
+            plain.flow_node,
+            plain.flow_link,
         ];
         assert!(
             all.iter()

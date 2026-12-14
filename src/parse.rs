@@ -1,4 +1,5 @@
 use crate::{
+    cost::{Tokens, Usage},
     mask::{scrub, scrub_code},
     md::strip_inline,
 };
@@ -40,11 +41,44 @@ pub struct Decision {
     pub by: String,
 }
 
+// What a subagent's .meta.json says about it. Foreground agents name the tool call that started them.
+#[derive(Clone, Debug, Default)]
+pub struct AgentMeta {
+    pub tool_use_id: Option<String>,
+}
+
+impl AgentMeta {
+    pub fn from_json(text: &str) -> Self {
+        let v: Value = serde_json::from_str(text).unwrap_or_default();
+        Self {
+            tool_use_id: v["toolUseId"].as_str().map(str::to_string),
+        }
+    }
+}
+
+// One line of the call list as displayed: subagent calls sit under the call that started them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowInfo {
+    // Index into `Calls::list`.
+    pub index: usize,
+    pub depth: u8,
+    pub last: bool,
+    pub fold: Option<Fold>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fold {
+    pub children: usize,
+    pub collapsed: bool,
+}
+
 #[derive(Default)]
 pub struct Meta {
     pub title: Option<String>,
     pub branch: Option<String>,
     pub model: Option<String>,
+    // Everything the session has used so far, subagents included.
+    pub usage: Usage,
 }
 
 #[derive(Debug, Default)]
@@ -73,6 +107,12 @@ pub struct Call {
     // Image results (screenshots) arrive as base64; only a label is kept, never the data.
     pub images: Vec<String>,
     pub decision: Option<Decision>,
+    // Prompt rows carry what the turn they started used.
+    pub usage: Usage,
+    // Set for calls that a subagent made: the agent's id, from the `agentId` on every line of its file.
+    pub agent: Option<String>,
+    // Set on the call that started a subagent, once its result says which agent it was.
+    pub agent_result: Option<String>,
     // Prompt rows carry how long the turn they started took.
     turn_ms: Option<i64>,
     start: Option<DateTime<Utc>>,
@@ -86,6 +126,9 @@ pub struct Calls {
     by_id: HashMap<String, usize>,
     // Transcript lines can repeat; a uuid (plus block slot) marks what was already shown.
     seen: HashSet<String>,
+    // A message's usage repeats on each of its content blocks; what was counted per message id.
+    counted: HashMap<String, Tokens>,
+    pub agents: HashMap<String, AgentMeta>,
 }
 
 impl Calls {
@@ -97,7 +140,15 @@ impl Calls {
         match v["type"].as_str() {
             Some("ai-title") => self.meta.title = v["aiTitle"].as_str().map(scrub),
             Some("system") => self.on_system(&v),
-            Some("assistant" | "user") => self.on_message(&v),
+            Some("assistant" | "user") => {
+                let first = self.list.len();
+                self.on_message(&v);
+                if let Some(agent) = v["agentId"].as_str() {
+                    for call in &mut self.list[first..] {
+                        call.agent = Some(agent.to_string());
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -122,6 +173,9 @@ impl Calls {
         }
         if let Some(model) = v["message"]["model"].as_str() {
             self.meta.model = Some(scrub(model));
+        }
+        if !is_user {
+            self.count_usage(v);
         }
         let at = v["timestamp"]
             .as_str()
@@ -154,6 +208,129 @@ impl Calls {
                 }
             }
             _ => {}
+        }
+    }
+
+    pub fn register_agent(&mut self, id: &str, meta: AgentMeta) {
+        self.agents.insert(id.to_string(), meta);
+    }
+
+    // The subagent that call `i` started, known from its own result or from the agent's meta file.
+    pub fn agent_started_by(&self, i: usize) -> Option<&str> {
+        let call = &self.list[i];
+        if let Some(agent) = &call.agent_result {
+            return Some(agent);
+        }
+        self.agents
+            .iter()
+            .find(|(_, m)| m.tool_use_id.as_deref() == Some(call.id.as_str()))
+            .map(|(id, _)| id.as_str())
+    }
+
+    // The call that started the subagent which made call `i`.
+    pub fn parent_of(&self, i: usize) -> Option<usize> {
+        let agent = self.list[i].agent.as_deref()?;
+        (0..self.list.len())
+            .find(|&p| self.list[p].agent.is_none() && self.agent_started_by(p) == Some(agent))
+    }
+
+    // The list as shown: each subagent's calls right under the call that started it. A finished agent starts folded
+    // (a long one would bury the main thread); `toggled` holds the calls whose default the user flipped.
+    pub fn rows(&self, toggled: &HashSet<String>) -> Vec<RowInfo> {
+        let mut by_agent: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, call) in self.list.iter().enumerate() {
+            if let Some(agent) = &call.agent {
+                by_agent.entry(agent).or_default().push(i);
+            }
+        }
+        let mut claimed: HashSet<&str> = HashSet::new();
+        let mut rows = Vec::with_capacity(self.list.len());
+        for (i, call) in self.list.iter().enumerate() {
+            if call.agent.is_some() {
+                continue;
+            }
+            let kids: &[usize] = self
+                .agent_started_by(i)
+                .and_then(|agent| by_agent.get_key_value(agent))
+                .map(|(agent, kids)| {
+                    claimed.insert(agent);
+                    kids.as_slice()
+                })
+                .unwrap_or(&[]);
+            let collapsed =
+                !kids.is_empty() && ((call.status != Status::Running) ^ toggled.contains(&call.id));
+            rows.push(RowInfo {
+                index: i,
+                depth: 0,
+                last: false,
+                fold: (!kids.is_empty()).then_some(Fold {
+                    children: kids.len(),
+                    collapsed,
+                }),
+            });
+            if !collapsed {
+                for (n, &kid) in kids.iter().enumerate() {
+                    rows.push(RowInfo {
+                        index: kid,
+                        depth: 1,
+                        last: n + 1 == kids.len(),
+                        fold: None,
+                    });
+                }
+            }
+        }
+        // Calls from an agent nobody started yet (still running in the background) go at the end, in order.
+        let mut orphans: Vec<&Vec<usize>> = by_agent
+            .iter()
+            .filter(|(a, _)| !claimed.contains(*a))
+            .map(|(_, k)| k)
+            .collect();
+        orphans.sort_by_key(|k| k[0]);
+        for kids in orphans {
+            for (n, &kid) in kids.iter().enumerate() {
+                rows.push(RowInfo {
+                    index: kid,
+                    depth: 1,
+                    last: n + 1 == kids.len(),
+                    fold: None,
+                });
+            }
+        }
+        rows
+    }
+
+    // Adds what an assistant message used, once per message: its usage is repeated on every content block,
+    // and the counts can grow while it streams, so only the part beyond what was already counted is added.
+    fn count_usage(&mut self, v: &Value) {
+        let u = &v["message"]["usage"];
+        if !u.is_object() {
+            return;
+        }
+        let n = |key: &str| u[key].as_u64().unwrap_or(0);
+        let seen = Tokens {
+            input: n("input_tokens"),
+            output: n("output_tokens"),
+            cache_write: n("cache_creation_input_tokens"),
+            cache_read: n("cache_read_input_tokens"),
+        };
+        let id = v["message"]["id"]
+            .as_str()
+            .or(v["requestId"].as_str())
+            .or(v["uuid"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        let before = self.counted.get(&id).copied().unwrap_or_default();
+        let merged = before.max(seen);
+        let fresh = merged.since(before);
+        self.counted.insert(id, merged);
+        if fresh == Tokens::default() {
+            return;
+        }
+        let model = v["message"]["model"].as_str().unwrap_or("");
+        self.meta.usage.add(fresh, model);
+        // The turn belongs to the latest prompt.
+        if let Some(prompt) = self.list.iter_mut().rev().find(|c| c.kind == Kind::Prompt) {
+            prompt.usage.add(fresh, model);
         }
     }
 
@@ -257,6 +434,9 @@ impl Calls {
         };
         let call = &mut self.list[i];
         call.end = at;
+        if let Some(agent) = v["toolUseResult"]["agentId"].as_str() {
+            call.agent_result = Some(agent.to_string());
+        }
         let raw = result_text(&item["content"]);
         call.live_path = live_path(&raw);
         call.output = scrub(&raw);
@@ -623,5 +803,101 @@ mod tests {
         assert_eq!(c.list.len(), 1);
         assert_eq!(c.list[0].status, Status::Error);
         assert_eq!(c.list[0].output, "boom");
+    }
+
+    #[test]
+    fn usage_is_counted_once_per_message_and_credited_to_the_turn() {
+        let mut c = Calls::default();
+        c.feed(r#"{"type":"user","uuid":"p1","origin":{"kind":"human"},"message":{"role":"user","content":"go"}}"#);
+        // The same message id on two content blocks, the second with the final output count.
+        let block = |uuid: &str, out: u64| {
+            format!(
+                r#"{{"type":"assistant","uuid":"{uuid}","message":{{"id":"msg_1","model":"claude-sonnet-5-5","usage":{{"input_tokens":1000000,"output_tokens":{out},"cache_read_input_tokens":0}},"content":[{{"type":"text","text":"hi {uuid}"}}]}}}}"#
+            )
+        };
+        c.feed(&block("a1", 10));
+        c.feed(&block("a2", 500_000));
+        c.feed(&block("a2", 500_000));
+        let usage = c.meta.usage;
+        assert_eq!(
+            (usage.tokens.input, usage.tokens.output),
+            (1_000_000, 500_000)
+        );
+        // Sonnet 5.5: $2 per MTok in, $10 out.
+        assert!((usage.cost - 7.0).abs() < 1e-9, "{}", usage.cost);
+        assert_eq!(c.list[0].usage.tokens.output, 500_000);
+        assert!(!usage.unpriced);
+    }
+
+    #[test]
+    fn subagent_calls_sit_under_the_call_that_started_them() {
+        let mut c = Calls::default();
+        let use_line = |id: &str, name: &str, agent: Option<&str>| {
+            let extra = agent.map_or(String::new(), |a| {
+                format!(r#","agentId":"{a}","isSidechain":true"#)
+            });
+            format!(
+                r#"{{"type":"assistant","uuid":"u-{id}"{extra},"message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{{"description":"d {id}","command":"c"}}}}]}}}}"#
+            )
+        };
+        let result = |id: &str, agent: Option<&str>| {
+            let extra = agent.map_or(String::new(), |a| {
+                format!(r#","toolUseResult":{{"agentId":"{a}"}}"#)
+            });
+            format!(
+                r#"{{"type":"user"{extra},"message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"ok"}}]}}}}"#
+            )
+        };
+        c.feed(&use_line("t1", "Bash", None));
+        c.feed(&use_line("t2", "Agent", None));
+        // The subagent's two calls arrive in its own file, before the parent's result.
+        c.feed(&use_line("s1", "Read", Some("ag1")));
+        c.feed(&use_line("s2", "Grep", Some("ag1")));
+        c.register_agent(
+            "ag1",
+            AgentMeta {
+                tool_use_id: Some("t2".into()),
+            },
+        );
+        c.feed(&use_line("t3", "Bash", None));
+        let order = |c: &Calls, toggled: &HashSet<String>| -> Vec<(usize, u8)> {
+            c.rows(toggled).iter().map(|r| (r.index, r.depth)).collect()
+        };
+        // Still running: expanded, children right after their parent.
+        assert_eq!(
+            order(&c, &HashSet::new()),
+            [(0, 0), (1, 0), (2, 1), (3, 1), (4, 0)]
+        );
+        assert_eq!(c.parent_of(2), Some(1));
+        // Once the parent's result is in, the finished agent folds by default.
+        c.feed(&result("t2", Some("ag1")));
+        let rows = c.rows(&HashSet::new());
+        assert_eq!(rows.iter().map(|r| r.index).collect::<Vec<_>>(), [0, 1, 4]);
+        assert_eq!(
+            rows[1].fold,
+            Some(Fold {
+                children: 2,
+                collapsed: true
+            })
+        );
+        // Flipping the default expands it again.
+        let toggled: HashSet<String> = ["t2".to_string()].into();
+        assert_eq!(
+            order(&c, &toggled),
+            [(0, 0), (1, 0), (2, 1), (3, 1), (4, 0)]
+        );
+        assert!(c.rows(&toggled)[3].last);
+    }
+
+    #[test]
+    fn calls_of_an_unclaimed_agent_still_show_up_at_the_end() {
+        let mut c = Calls::default();
+        c.feed(r#"{"type":"assistant","uuid":"x1","agentId":"ghost","isSidechain":true,"message":{"content":[{"type":"tool_use","id":"g1","name":"Bash","input":{"command":"c"}}]}}"#);
+        c.feed(r#"{"type":"assistant","uuid":"m1","message":{"content":[{"type":"tool_use","id":"m","name":"Bash","input":{"command":"c"}}]}}"#);
+        let rows = c.rows(&HashSet::new());
+        assert_eq!(
+            rows.iter().map(|r| (r.index, r.depth)).collect::<Vec<_>>(),
+            [(1, 0), (0, 1)]
+        );
     }
 }

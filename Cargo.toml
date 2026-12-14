@@ -1,6 +1,6 @@
 [package]
 name = "skopos"
-version = "0.2.0"
+version = "0.3.0"
 description = "TUI viewer for live Claude Code tool calls"
 license = "MIT"
 edition = "2024"
@@ -14,7 +14,7 @@ regex = "1.13.2"
 chrono = "0.4.46"
 syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
 serde = { version = "1.0.230", features = ["derive"] }
-toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }
 unicode-width = "0.2.3"
 
 # Read the optimization guideline for more details: https://ratatui.rs/recipes/apps/release-your-app/#optimizations

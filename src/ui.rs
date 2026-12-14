@@ -1,10 +1,11 @@
 use crate::{
     ask::Ask,
+    flow,
     highlight::Highlighter,
     icons::Icons,
     mask::scrub,
     md,
-    parse::{Call, Kind, Status},
+    parse::{Call, Kind, RowInfo, Status},
     pipeline,
     shape::{self, MAX_LINES},
     tail::LiveOutput,
@@ -19,6 +20,8 @@ use ratatui::{
 pub struct Look {
     pub icons: Icons,
     pub theme: Theme,
+    // The pipeline flow view (rail and step chips); off shows the plain command and cleaned log.
+    pub flow: bool,
 }
 
 fn fg(color: crate::theme::Rgb) -> Style {
@@ -38,14 +41,39 @@ fn status_style(status: Status, look: &Look) -> (&'static str, Color) {
     }
 }
 
-pub fn row(call: &Call, look: &Look) -> ListItem<'static> {
+// One row of the list: the call's own line, indented under its parent if a subagent made it, and a fold marker
+// on a call that started one.
+pub fn row(call: &Call, look: &Look, info: &RowInfo) -> ListItem<'static> {
+    let mut line = row_line(call, look);
+    if info.depth > 0 {
+        let branch = if info.last { "  ╰─" } else { "  ├─" };
+        let dim = Style::new().add_modifier(Modifier::DIM);
+        line.spans.insert(0, Span::styled(branch, dim));
+    }
+    if let Some(fold) = info.fold {
+        let arrow = if fold.collapsed { "▸" } else { "▾" };
+        let noun = if fold.children == 1 { "call" } else { "calls" };
+        // Before the summary, which is what gets clipped on a narrow pane.
+        let at = line.spans.len().saturating_sub(1);
+        line.spans.insert(
+            at,
+            Span::styled(
+                format!("  {arrow} {} {noun}", fold.children),
+                fg(look.theme.aqua),
+            ),
+        );
+    }
+    ListItem::new(line)
+}
+
+fn row_line(call: &Call, look: &Look) -> Line<'static> {
     let (icons, t) = (&look.icons, &look.theme);
     let dim = Style::new().add_modifier(Modifier::DIM);
     match call.kind {
-        Kind::Narration => ListItem::new(Line::from(vec![
+        Kind::Narration => Line::from(vec![
             Span::styled(format!("  {} ", icons.narration), dim),
             Span::styled(call.summary.clone(), dim),
-        ])),
+        ]),
         Kind::Prompt => {
             let mut spans = vec![
                 Span::styled(format!("{} ", icons.prompt), bold(t.yellow)),
@@ -60,7 +88,7 @@ pub fn row(call: &Call, look: &Look) -> ListItem<'static> {
                 format!("  {}", call.summary),
                 Style::new().bold(),
             ));
-            ListItem::new(Line::from(spans))
+            Line::from(spans)
         }
         Kind::Tool => {
             let (icon, color) = status_style(call.status, look);
@@ -87,7 +115,7 @@ pub fn row(call: &Call, look: &Look) -> ListItem<'static> {
             } else {
                 (format!("  +{added}"), format!(" -{removed}"))
             };
-            ListItem::new(Line::from(vec![
+            Line::from(vec![
                 Span::styled(format!("{icon} "), Style::new().fg(color)),
                 Span::styled(format!("{:<6}", call.elapsed_label()), dim),
                 Span::styled(marker, dim),
@@ -99,7 +127,7 @@ pub fn row(call: &Call, look: &Look) -> ListItem<'static> {
                 Span::styled(added, fg(t.green)),
                 Span::styled(removed, fg(t.red)),
                 Span::raw(format!("  {}", call.summary)),
-            ]))
+            ])
         }
     }
 }
@@ -120,9 +148,24 @@ pub fn detail_text(
             } else {
                 format!("  turn took {turn}")
             };
+            let spent = call.usage;
+            let used = if spent.tokens.total() == 0 {
+                String::new()
+            } else {
+                let cost = if spent.cost > 0.0 {
+                    format!(" · ~{}", crate::cost::dollars(spent.cost))
+                } else {
+                    String::new()
+                };
+                format!(
+                    "  {} tokens{cost}",
+                    crate::cost::short_count(spent.tokens.total())
+                )
+            };
             Line::from(vec![
                 Span::styled(format!("{} you", icons.prompt), bold(t.yellow)),
                 Span::raw(turn).dim(),
+                Span::raw(used).dim(),
             ])
         } else {
             Line::from(format!("{} claude", icons.narration)).dim()
@@ -336,6 +379,13 @@ fn count(n: usize, noun: &str) -> String {
 fn input_lines(call: &Call, hl: &Highlighter, look: &Look, width: usize) -> Vec<Line<'static>> {
     let prompt_style = fg(look.theme.aqua);
     let is_shell = call.input_lang == "sh";
+    // A pipeline or && chain is drawn as a flow; the raw input below still shows the command as sent.
+    if is_shell
+        && look.flow
+        && let Some(pieces) = pipeline::flow(&call.input, width.saturating_sub(2))
+    {
+        return flow::rail(&pieces, call, hl, look);
+    }
     let lang = if call.input_lang.is_empty() {
         "json"
     } else {
@@ -348,11 +398,7 @@ fn input_lines(call: &Call, hl: &Highlighter, look: &Look, width: usize) -> Vec<
             .map(|l| Line::styled(format!("$ {l}"), prompt_style))
             .collect();
     };
-    // A pipeline or && chain is shown one stage per line; the raw input below still has the command as sent.
-    let split = is_shell
-        .then(|| pipeline::format_command(&call.input, width.saturating_sub(2)))
-        .flatten();
-    let mut lines = hl.lines(split.as_deref().unwrap_or(&call.input), syntax);
+    let mut lines = hl.lines(&call.input, syntax);
     if is_shell {
         for (i, line) in lines.iter_mut().enumerate() {
             let prompt = if i == 0 { "$ " } else { "  " };
@@ -374,6 +420,7 @@ mod tests {
         let look = Look {
             icons: Icons::plain(),
             theme: Theme::default(),
+            flow: true,
         };
         let hl = Highlighter::new(&look.theme);
         let text: String = view_text(&calls.list[0], None, &hl, &look, 80)

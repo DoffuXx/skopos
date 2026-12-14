@@ -1,0 +1,1 @@
+{"agentType": "general-purpose", "description": "Scan docs for stale examples", "toolUseId": "toolu_ag1", "spawnDepth": 1, "requestShape": "foreground", "finished": true}

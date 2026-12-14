@@ -1,8 +1,9 @@
 use crate::{
+    flow,
     highlight::Highlighter,
     md::{self, Align},
     parse::Call,
-    pipeline::{self, Ci},
+    pipeline::{self, Ci, CiLog},
     theme::Rgb,
     ui::Look,
 };
@@ -111,8 +112,8 @@ fn shaped(
         return lines;
     }
     if call.name == "Bash" {
-        if let Some(items) = pipeline::ci_log(head) {
-            return ci_lines(items, look);
+        if let Some(log) = pipeline::ci_log(head) {
+            return ci_lines(log, look, width);
         }
         if let Some(lines) = column_lines(full, look, width) {
             return lines;
@@ -147,35 +148,45 @@ fn column_lines(text: &str, look: &Look, width: usize) -> Option<Vec<Line<'stati
     Some(lines)
 }
 
-// CI logs without their timestamps: steps as headers, groups folded into indented blocks, failures marked.
-fn ci_lines(items: Vec<Ci>, look: &Look) -> Vec<Line<'static>> {
+// CI logs without their timestamps: a strip of steps on top, then each step's lines with groups indented
+// and failures marked.
+fn ci_lines(log: CiLog, look: &Look, width: usize) -> Vec<Line<'static>> {
     let t = &look.theme;
-    items
-        .into_iter()
-        .map(|item| match item {
-            Ci::Step(name) => Line::styled(
-                format!("── {name} ──"),
-                Style::new().add_modifier(Modifier::DIM),
-            ),
-            Ci::Group(name) => Line::styled(
-                format!("▸ {name}"),
-                Style::new().add_modifier(Modifier::BOLD),
-            ),
-            Ci::Command(text) => Line::styled(format!("$ {text}"), fg(t.aqua)),
-            // The ✗ is also what error-jump (e / E) stops on, since "exit code 1" alone has no error word.
-            Ci::Error(text) => {
-                Line::styled(format!("✗ {text}"), fg(t.red).add_modifier(Modifier::BOLD))
+    let mut lines = if look.flow {
+        flow::ci_strip(&log, look, width)
+    } else {
+        Vec::new()
+    };
+    // The strip already names the job, so the dividers below it only need the step.
+    let job = if look.flow {
+        flow::shared_job(&log)
+    } else {
+        None
+    };
+    lines.extend(log.items.into_iter().map(|item| match item {
+        Ci::Step(name) => Line::styled(
+            format!("── {} ──", flow::without_job(&name, job.as_deref())),
+            Style::new().add_modifier(Modifier::DIM),
+        ),
+        Ci::Group(name) => Line::styled(
+            format!("▸ {name}"),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Ci::Command(text) => Line::styled(format!("$ {text}"), fg(t.aqua)),
+        // The ✗ is also what error-jump (e / E) stops on, since "exit code 1" alone has no error word.
+        Ci::Error(text) => {
+            Line::styled(format!("✗ {text}"), fg(t.red).add_modifier(Modifier::BOLD))
+        }
+        Ci::Warning(text) => Line::styled(format!("⚠ {text}"), fg(t.yellow)),
+        Ci::Plain { text, indented } => {
+            let mut line = colorize(&text, look);
+            if indented {
+                line.spans.insert(0, Span::raw("  "));
             }
-            Ci::Warning(text) => Line::styled(format!("⚠ {text}"), fg(t.yellow)),
-            Ci::Plain { text, indented } => {
-                let mut line = colorize(&text, look);
-                if indented {
-                    line.spans.insert(0, Span::raw("  "));
-                }
-                line
-            }
-        })
-        .collect()
+            line
+        }
+    }));
+    lines
 }
 
 fn looks_markdown(text: &str) -> bool {
@@ -317,8 +328,13 @@ fn cell(value: &Value) -> String {
 }
 
 fn truncate_cell(text: &str) -> String {
-    if text.chars().count() > MAX_CELL_CHARS {
-        let cut: String = text.chars().take(MAX_CELL_CHARS - 1).collect();
+    truncate_cell_to(text, MAX_CELL_CHARS)
+}
+
+// Cuts to `max` characters with an ellipsis; used for table cells and one-line summaries.
+pub fn truncate_cell_to(text: &str, max: usize) -> String {
+    if text.chars().count() > max {
+        let cut: String = text.chars().take(max.saturating_sub(1)).collect();
         format!("{cut}…")
     } else {
         text.to_string()
@@ -516,6 +532,7 @@ mod tests {
         Look {
             icons: Icons::plain(),
             theme,
+            flow: true,
         }
     }
 
