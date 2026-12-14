@@ -328,8 +328,13 @@ fn cell(value: &Value) -> String {
 }
 
 fn truncate_cell(text: &str) -> String {
-    if text.chars().count() > MAX_CELL_CHARS {
-        let cut: String = text.chars().take(MAX_CELL_CHARS - 1).collect();
+    truncate_cell_to(text, MAX_CELL_CHARS)
+}
+
+// Cuts to `max` characters with an ellipsis; used for table cells and one-line summaries.
+pub fn truncate_cell_to(text: &str, max: usize) -> String {
+    if text.chars().count() > max {
+        let cut: String = text.chars().take(max.saturating_sub(1)).collect();
         format!("{cut}…")
     } else {
         text.to_string()

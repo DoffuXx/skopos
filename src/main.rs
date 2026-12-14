@@ -7,6 +7,7 @@ mod md;
 mod parse;
 mod picker;
 mod pipeline;
+mod problems;
 mod rows;
 mod settings;
 mod shape;
@@ -21,6 +22,7 @@ use highlight::Highlighter;
 use icons::Icons;
 use parse::{Call, Calls, Status};
 use picker::{Outcome, Picker};
+use problems::Problems;
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Direction, Layout, Margin, Rect},
@@ -171,6 +173,8 @@ struct App {
     rx: Receiver<Reply>,
     // The chat chooser popup, and which built-in theme the `t` key is on (None for a theme loaded from a file).
     picker: Option<Picker>,
+    // The list of failed, blocked and interrupted calls (`!`).
+    problems: Option<Problems>,
     theme_index: Option<usize>,
     // Share of the screen the command list takes, whether the sides are swapped, and whether the panes stack.
     split: u16,
@@ -208,6 +212,7 @@ impl App {
             tx,
             rx,
             picker: None,
+            problems: None,
             theme_index,
             split: settings.split(),
             swapped: settings.swapped.unwrap_or(false),
@@ -260,6 +265,9 @@ impl App {
         if let Some(picker) = self.picker.as_mut() {
             picker.draw(frame, frame.area(), &self.look);
         }
+        if let Some(problems) = self.problems.as_mut() {
+            problems.draw(frame, frame.area(), &self.look);
+        }
     }
 
     fn framed(&self, title: String) -> Block<'static> {
@@ -290,8 +298,14 @@ impl App {
         let (left, right) = if self.swapped { (b, a) } else { (a, b) };
 
         let items: Vec<ListItem> = self.calls.list.iter().map(|c| row(c, &self.look)).collect();
+        let problems = problems::count(&self.calls.list);
+        let flagged = if problems > 0 {
+            format!(" · {} {problems}", self.look.icons.warn)
+        } else {
+            String::new()
+        };
         let title = format!(
-            " {} ",
+            " {}{flagged} ",
             self.calls.meta.title.as_deref().unwrap_or("commands")
         );
         let list = List::new(items).block(self.framed(title)).highlight_style(
@@ -488,6 +502,8 @@ impl App {
             self.running = false;
         } else if self.picker.is_some() {
             self.on_picker_key(key);
+        } else if self.problems.is_some() {
+            self.on_problems_key(key);
         } else if self.view_open && self.input.is_some() {
             self.on_input_key(key.code);
         } else if self.view_open && self.search_input.is_some() {
@@ -562,6 +578,9 @@ impl App {
     fn on_global_key(&mut self, code: KeyCode) -> bool {
         match code {
             KeyCode::Char('p') => self.picker = Some(Picker::open(&self.path)),
+            KeyCode::Char('!') => {
+                self.problems = Some(Problems::open(&self.calls.list, self.state.selected()))
+            }
             KeyCode::Tab => self.step_session(1),
             KeyCode::BackTab => self.step_session(-1),
             KeyCode::Char('t') => self.cycle_theme(),
@@ -579,6 +598,33 @@ impl App {
                 self.switch_to(path);
             }
             _ => {}
+        }
+    }
+
+    fn on_problems_key(&mut self, key: KeyEvent) {
+        match self.problems.as_mut().map(|p| p.key(key)) {
+            Some(problems::Outcome::Close) => self.problems = None,
+            Some(problems::Outcome::Go(row)) => {
+                self.problems = None;
+                self.go_to(row);
+            }
+            _ => {}
+        }
+    }
+
+    // Selects a row, leaving follow mode and any open details view so the call is what is on screen.
+    fn go_to(&mut self, row: usize) {
+        self.follow = false;
+        self.view_open = false;
+        self.state.select(Some(row));
+    }
+
+    // e / E in the list: the next or previous failed, blocked or interrupted call.
+    fn step_problem(&mut self, forward: bool) {
+        let from = self.state.selected().unwrap_or(0);
+        match problems::step(&self.calls.list, from, forward) {
+            Some(row) => self.go_to(row),
+            None => self.toast = Some(("no problems in this chat".into(), Instant::now())),
         }
     }
 
@@ -780,6 +826,8 @@ impl App {
                 self.scroll = self.scroll.saturating_sub(SCROLL_STEP)
             }
             KeyCode::Char('y') => self.copy_selected(),
+            KeyCode::Char('e') => self.step_problem(true),
+            KeyCode::Char('E') => self.step_problem(false),
             KeyCode::Char('[') => {
                 self.split = self.split.saturating_sub(5).max(MIN_SPLIT);
                 self.save_settings();

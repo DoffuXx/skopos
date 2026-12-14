@@ -205,7 +205,7 @@ fn fit(text: &str, width: usize) -> String {
     out
 }
 
-fn centered(area: Rect, max_width: u16, max_height: u16) -> Rect {
+pub fn centered(area: Rect, max_width: u16, max_height: u16) -> Rect {
     let width = area.width.saturating_sub(4).min(max_width);
     let height = area.height.saturating_sub(2).min(max_height);
     Rect {
