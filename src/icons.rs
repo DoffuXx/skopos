@@ -15,8 +15,9 @@ pub struct Icons {
     // Header strip: cost and prompt cache; each carries its trailing space.
     pub cost: &'static str,
     pub cache: &'static str,
-    // Flow view: the arrow that joins two chips, the start node of a pipeline, and the heading icon.
-    pub chip_cap: &'static str,
+    // Flow view: the rounded ends of a chip, the start node of a pipeline, and the heading icon.
+    pub cap_left: &'static str,
+    pub cap_right: &'static str,
     pub flow_node: &'static str,
     pub flow_link: &'static str,
     nerd: bool,
@@ -40,8 +41,9 @@ impl Icons {
             warn: "\u{f071}",
             cost: "\u{f155} ",
             cache: "\u{f017} ",
-            // Powerline glyphs: the solid right arrow is drawn in one chip's color over the next chip's.
-            chip_cap: "\u{e0b0}",
+            // Powerline half-circles, so a chip is a pill and matches the rounded frames.
+            cap_left: "\u{e0b6}",
+            cap_right: "\u{e0b4}",
             flow_node: "\u{f111}",
             flow_link: "\u{f0c1} ",
             nerd: true,
@@ -65,7 +67,8 @@ impl Icons {
             warn: "⚠",
             cost: "",
             cache: "cache ",
-            chip_cap: "▶",
+            cap_left: "",
+            cap_right: "",
             flow_node: "●",
             flow_link: "",
             nerd: false,
@@ -129,7 +132,7 @@ impl Icons {
             "Read" => "\u{f15b} ",
             "Edit" | "MultiEdit" | "NotebookEdit" => "\u{f040} ",
             "Write" => "\u{f0c7} ",
-            "Grep" | "Glob" => "\u{f002} ",
+            "Grep" | "Glob" => "\u{f422} ",
             "WebFetch" | "WebSearch" => "\u{f0ac} ",
             "Task" | "Agent" => "\u{f085} ",
             "Skill" => "\u{f0d0} ",
@@ -196,7 +199,7 @@ fn server_glyph(server: &str) -> &'static str {
     } else if has(&["notion", "obsidian", "docs", "confluence"]) {
         "\u{f15c} "
     } else if has(&["context7", "search", "scholar"]) {
-        "\u{f002} "
+        "\u{f422} "
     } else if has(&["sentry", "datadog", "flare", "ray", "evidence"]) {
         "\u{f188} "
     } else {
@@ -269,7 +272,10 @@ mod tests {
             plain.prompt,
             plain.narration,
             plain.warn,
-            plain.chip_cap,
+            plain.cap_left,
+            plain.cap_right,
+            plain.cost,
+            plain.cache,
             plain.flow_node,
             plain.flow_link,
         ];

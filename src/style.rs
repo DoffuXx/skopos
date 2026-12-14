@@ -122,6 +122,25 @@ pub fn hints(t: &Theme, text: &str) -> Line<'static> {
     Line::from(spans)
 }
 
+// Rounds the ends of the highlighted row: half-circles in the selection color sit in the padding columns beside the
+// list, so the bar reads as a pill like the chips. `row` is the line within `inner`; plain mode has no caps.
+pub fn round_selection(
+    frame: &mut ratatui::Frame,
+    look: &crate::ui::Look,
+    inner: Rect,
+    row: usize,
+) {
+    let (left, right) = (look.icons.cap_left, look.icons.cap_right);
+    if left.is_empty() || row >= usize::from(inner.height) || inner.x == 0 {
+        return;
+    }
+    let y = inner.y + row as u16;
+    let style = Style::new().fg(look.theme.selection.color());
+    let buf = frame.buffer_mut();
+    buf.set_string(inner.x - 1, y, left, style);
+    buf.set_string(inner.x + inner.width, y, right, style);
+}
+
 // A centered popup of at most `max_width` x `max_height` inside `area`.
 pub fn centered(area: Rect, max_width: u16, max_height: u16) -> Rect {
     let width = area.width.saturating_sub(4).min(max_width);

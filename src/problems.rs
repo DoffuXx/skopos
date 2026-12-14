@@ -222,6 +222,12 @@ impl Problems {
         let list = List::new(rows).highlight_style(style::selected(t));
         self.list_area = inner;
         frame.render_stateful_widget(list, inner, &mut self.state);
+        style::round_selection(
+            frame,
+            look,
+            inner,
+            self.selected.saturating_sub(self.state.offset()),
+        );
     }
 }
 

@@ -20,13 +20,14 @@ pub struct Chip {
     pub bg: Rgb,
 }
 
-// A row of chips joined by arrows, started on a new row when the next one would not fit.
+// A row of pills joined by a line, started on a new row when the next one would not fit.
 pub fn chips(items: &[Chip], width: usize, look: &Look) -> Vec<Line<'static>> {
-    let cap = look.icons.chip_cap;
+    let (left, right) = (look.icons.cap_left, look.icons.cap_right);
+    let link = "─";
     let mut rows: Vec<Vec<&Chip>> = vec![Vec::new()];
     let mut used = 0;
     for chip in items {
-        let needed = chip.label.width() + 2 + cap.width();
+        let needed = chip.label.width() + 2 + left.width() + right.width() + link.width();
         if used + needed > width && used > 0 {
             rows.push(Vec::new());
             used = 0;
@@ -38,18 +39,21 @@ pub fn chips(items: &[Chip], width: usize, look: &Look) -> Vec<Line<'static>> {
         .map(|row| {
             let mut spans = Vec::new();
             for (i, chip) in row.iter().enumerate() {
+                if i > 0 {
+                    spans.push(Span::styled(link, Style::new().fg(look.theme.dim.color())));
+                }
+                let end = Style::new().fg(chip.bg.color());
                 let body = Style::new()
                     .fg(crate::style::ink(chip.bg))
                     .bg(chip.bg.color())
                     .add_modifier(Modifier::BOLD);
+                if !left.is_empty() {
+                    spans.push(Span::styled(left, end));
+                }
                 spans.push(Span::styled(format!(" {} ", chip.label), body));
-                // The arrow is this chip's color over the next chip's, so the two join without a seam.
-                let join = Style::new().fg(chip.bg.color());
-                let join = match row.get(i + 1) {
-                    Some(next) => join.bg(next.bg.color()),
-                    None => join,
-                };
-                spans.push(Span::styled(cap, join));
+                if !right.is_empty() {
+                    spans.push(Span::styled(right, end));
+                }
             }
             Line::from(spans)
         })
@@ -152,8 +156,8 @@ pub fn rail(pieces: &[Piece], call: &Call, hl: &Highlighter, look: &Look) -> Vec
         // The connector is how this stage is reached: data flows in, or control passes on success or failure.
         let (mark, mark_style, meaning) = match piece.op {
             "" => (icons.flow_node, fg(t.aqua), None),
-            "|" => ("▶", fg(t.blue), None),
-            "|&" => ("▶", fg(t.blue), Some("stderr piped too")),
+            "|" => ("○", fg(t.blue), None),
+            "|&" => ("○", fg(t.blue), Some("stderr piped too")),
             "&&" => (icons.ok, fg(t.green), Some("on success")),
             "||" => (icons.error, fg(t.red), Some("on failure")),
             _ => ("·", dim, Some("then")),
@@ -295,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn chips_join_with_an_arrow_in_the_chip_color_over_the_next_chips_color() {
+    fn chips_are_pills_with_rounded_ends_joined_by_a_line() {
         let look = look(Icons::nerd());
         let (a, b) = (Rgb(1, 2, 3), Rgb(9, 8, 7));
         let items = [
@@ -311,16 +315,20 @@ mod tests {
         let rows = chips(&items, 80, &look);
         assert_eq!(rows.len(), 1);
         let spans = &rows[0].spans;
-        assert_eq!(spans[1].content, "\u{e0b0}");
         assert_eq!(
-            (spans[1].style.fg, spans[1].style.bg),
-            (Some(a.color()), Some(b.color()))
+            text(&rows[0]),
+            "\u{e0b6} one \u{e0b4}─\u{e0b6} two \u{e0b4}"
         );
-        // The last arrow has nothing to blend into: terminal background.
+        // The ends are drawn in the chip's color on the plain background, so the pill has no seam or sharp point.
         assert_eq!(
-            (spans[3].style.fg, spans[3].style.bg),
+            (spans[0].style.fg, spans[0].style.bg),
+            (Some(a.color()), None)
+        );
+        assert_eq!(
+            (spans[4].style.fg, spans[4].style.bg),
             (Some(b.color()), None)
         );
+        assert!(!text(&rows[0]).contains('\u{e0b0}'));
     }
 
     #[test]

@@ -100,6 +100,14 @@ Sleep 1.5s
 Escape
 Sleep 500ms
 
+# / filters the list as you type: only the Bash calls stay; esc clears it
+Type "/"
+Type@80ms "bash"
+Sleep 1.8s
+Enter
+Escape
+Sleep 600ms
+
 # --- output UX: jump to the error, search, layout, themes, chats ---
 
 # the failing test run again: e jumps to the next error line, / searches the output

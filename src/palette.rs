@@ -119,6 +119,14 @@ impl Palette {
             list,
             &mut state,
         );
+        if !found.is_empty() {
+            style::round_selection(
+                frame,
+                look,
+                list,
+                state.selected().unwrap_or(0).saturating_sub(state.offset()),
+            );
+        }
     }
 }
 

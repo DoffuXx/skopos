@@ -166,6 +166,14 @@ impl Picker {
         let list_widget = List::new(items).highlight_style(style::selected(t));
         self.list_area = list;
         frame.render_stateful_widget(list_widget, list, &mut self.state);
+        if !visible.is_empty() {
+            style::round_selection(
+                frame,
+                look,
+                list,
+                self.selected.saturating_sub(self.state.offset()),
+            );
+        }
         if visible.is_empty() {
             frame.render_widget(
                 Paragraph::new("no chat matches").style(style::muted()),

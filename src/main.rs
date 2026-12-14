@@ -471,6 +471,15 @@ impl App {
             .with_selected(at);
         frame.render_stateful_widget(list, left, &mut shown);
         self.list_offset = shown.offset();
+        if let Some(at) = at {
+            let inner = self.framed(String::new()).inner(left);
+            style::round_selection(
+                frame,
+                &self.look,
+                inner,
+                at.saturating_sub(self.list_offset),
+            );
+        }
         self.list_area = left;
         self.output_area = right;
         scrollbar(
@@ -663,7 +672,7 @@ impl App {
         } else {
             let hints = fit_words(
                 &self.hints(),
-                usize::from(left_area.width).saturating_sub(1),
+                usize::from(left_area.width).saturating_sub(4),
             );
             frame.render_widget(
                 Paragraph::new(style::hints(&self.look.theme, &hints)),
