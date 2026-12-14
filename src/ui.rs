@@ -188,6 +188,9 @@ pub fn detail_text(
             // A live log is plain text and shows its newest lines.
             let output = scrub(&live.text);
             let hidden = output.lines().count().saturating_sub(MAX_LINES);
+            if hidden > 0 {
+                lines.push(Line::from(format!("… {hidden} earlier lines hidden")).dim());
+            }
             lines.extend(
                 output
                     .lines()

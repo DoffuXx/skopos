@@ -50,10 +50,18 @@ pub fn output_lines(
         return lines;
     }
     let total = text.lines().count();
-    // Work on the head for anything that is not whole-document (JSON), so a huge log costs little.
-    let head = text.lines().take(MAX_LINES).collect::<Vec<_>>().join("\n");
+    // A log's verdict is at its end, so only a file read keeps just the start; anything else keeps both ends.
+    let both_ends = total > MAX_LINES && call.name != "Read";
+    // Work on the capped text for anything that is not whole-document (JSON), so a huge log costs little.
+    let head = if both_ends {
+        head_and_tail(text, total)
+    } else {
+        text.lines().take(MAX_LINES).collect::<Vec<_>>().join("\n")
+    };
     let mut body = shaped(call, text, &head, hl, look, width);
-    let hidden = if body.len() > MAX_LINES {
+    let hidden = if both_ends {
+        0
+    } else if body.len() > MAX_LINES {
         let extra = body.len() - MAX_LINES;
         body.truncate(MAX_LINES);
         extra
@@ -68,6 +76,19 @@ pub fn output_lines(
         ));
     }
     lines
+}
+
+const HEAD_LINES: usize = 400;
+
+// The first HEAD_LINES and the rest of the budget from the end, with one marker line for the gap.
+fn head_and_tail(text: &str, total: usize) -> String {
+    let tail = MAX_LINES - HEAD_LINES;
+    let lines: Vec<&str> = text.lines().collect();
+    let gap = format!("… {} lines hidden …", total - HEAD_LINES - tail);
+    let mut kept: Vec<&str> = lines[..HEAD_LINES].to_vec();
+    kept.push(&gap);
+    kept.extend(&lines[total - tail..]);
+    kept.join("\n")
 }
 
 fn shaped(
@@ -105,19 +126,30 @@ fn looks_markdown(text: &str) -> bool {
 
 // Read prefixes every line with its number; highlight the code alone and keep the numbers dim.
 fn read_lines(call: &Call, text: &str, hl: &Highlighter) -> Vec<Line<'static>> {
-    let plain = || text.lines().map(|l| Line::raw(l.to_string())).collect();
-    let Some(syntax) = call.ext.as_deref().and_then(|e| hl.by_extension(e)) else {
-        return plain();
-    };
     let (gutters, code): (Vec<&str>, Vec<&str>) = text.lines().map(split_gutter).unzip();
-    let mut lines = hl.lines(&(code.join("\n") + "\n"), syntax);
-    for (line, gutter) in lines.iter_mut().zip(gutters) {
+    let mut lines = match call.ext.as_deref().and_then(|e| hl.by_extension(e)) {
+        Some(syntax) => hl.lines(&(code.join("\n") + "\n"), syntax),
+        None => code.iter().map(|c| Line::raw(c.to_string())).collect(),
+    };
+    for (line, gutter) in lines.iter_mut().zip(align_gutters(&gutters)) {
         line.spans.insert(
             0,
-            Span::styled(gutter.to_string(), Style::new().add_modifier(Modifier::DIM)),
+            Span::styled(gutter, Style::new().add_modifier(Modifier::DIM)),
         );
     }
     lines
+}
+
+// Claude Code does not pad the numbers ("9 " then "10 "), so without this the code shifts at line 10.
+fn align_gutters(gutters: &[&str]) -> Vec<String> {
+    let width = gutters.iter().map(|g| g.trim().len()).max().unwrap_or(0);
+    gutters
+        .iter()
+        .map(|g| match g.trim() {
+            "" => String::new(),
+            number => format!("{number:>width$} │ "),
+        })
+        .collect()
 }
 
 // "  12 code" -> ("  12 ", "code"). Tabs were already turned into spaces by scrub.
@@ -256,10 +288,16 @@ fn patterns() -> &'static Patterns {
     })
 }
 
+// Also what "jump to next error" stops on, so the red lines and the jump targets always agree.
+pub fn is_error(line: &str) -> bool {
+    let p = patterns();
+    p.error.is_match(line) && !p.not_error.is_match(line)
+}
+
 // Errors and warnings color the whole line; paths, URLs and "passed" color just their own words.
 pub fn colorize(line: &str, look: &Look) -> Line<'static> {
     let (p, t) = (patterns(), &look.theme);
-    let base = if p.error.is_match(line) && !p.not_error.is_match(line) {
+    let base = if is_error(line) {
         fg(t.red)
     } else if p.warn.is_match(line) && !p.not_warn.is_match(line) {
         fg(t.yellow)
@@ -437,6 +475,28 @@ mod tests {
         );
         assert_eq!(split_gutter("no gutter"), ("", "no gutter"));
         assert_eq!(split_gutter("2026 was a year"), ("2026 ", "was a year"));
+    }
+
+    #[test]
+    fn long_logs_keep_both_ends_but_file_reads_keep_the_start() {
+        let look = look(Theme::default());
+        let hl = Highlighter::new(&look.theme);
+        let body: String = (1..=3000).map(|n| format!("line {n}\\n")).collect();
+        let result = format!(
+            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"{body}"}}]}}}}"#
+        );
+        let bash = text(&output_lines(&call("Bash", "{}", &result), &hl, &look, 80));
+        assert_eq!(bash.len(), MAX_LINES + 1);
+        assert_eq!(bash[0], "line 1");
+        assert_eq!(bash[HEAD_LINES], "… 1000 lines hidden …");
+        assert_eq!(bash.last().unwrap(), "line 3000");
+        let read = text(&output_lines(&call("Read", "{}", &result), &hl, &look, 80));
+        assert_eq!(read.last().unwrap(), "… 1000 more lines");
+    }
+
+    #[test]
+    fn read_gutters_are_right_aligned() {
+        assert_eq!(align_gutters(&["9 ", "10 ", ""]), [" 9 │ ", "10 │ ", ""]);
     }
 
     #[test]
