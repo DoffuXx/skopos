@@ -2,6 +2,7 @@ use crate::{
     highlight::Highlighter,
     md::{self, Align},
     parse::Call,
+    pipeline::{self, Ci},
     theme::Rgb,
     ui::Look,
 };
@@ -109,10 +110,72 @@ fn shaped(
     if let Some(lines) = json_lines(full, hl, look, width) {
         return lines;
     }
+    if call.name == "Bash" {
+        if let Some(items) = pipeline::ci_log(head) {
+            return ci_lines(items, look);
+        }
+        if let Some(lines) = column_lines(full, look, width) {
+            return lines;
+        }
+    }
     if let Some(syntax) = hl.detect(head) {
         return hl.lines(head, syntax);
     }
     head.lines().map(|l| colorize(l, look)).collect()
+}
+
+// ps, docker ps and kubectl output: a header over aligned columns, drawn as a table like database rows.
+fn column_lines(text: &str, look: &Look, width: usize) -> Option<Vec<Line<'static>>> {
+    let table = pipeline::column_table(text, MAX_TABLE_ROWS, MAX_TABLE_COLUMNS)?;
+    let aligns: Vec<Align> = table
+        .right
+        .iter()
+        .map(|&right| if right { Align::Right } else { Align::Left })
+        .collect();
+    let grid = table
+        .grid
+        .into_iter()
+        .map(|row| row.iter().map(|c| truncate_cell(c)).collect())
+        .collect();
+    let mut lines = md::grid_table(grid, &aligns, width, look);
+    if table.more > 0 {
+        lines.push(Line::styled(
+            format!("… {} more rows", table.more),
+            Style::new().add_modifier(Modifier::DIM),
+        ));
+    }
+    Some(lines)
+}
+
+// CI logs without their timestamps: steps as headers, groups folded into indented blocks, failures marked.
+fn ci_lines(items: Vec<Ci>, look: &Look) -> Vec<Line<'static>> {
+    let t = &look.theme;
+    items
+        .into_iter()
+        .map(|item| match item {
+            Ci::Step(name) => Line::styled(
+                format!("── {name} ──"),
+                Style::new().add_modifier(Modifier::DIM),
+            ),
+            Ci::Group(name) => Line::styled(
+                format!("▸ {name}"),
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
+            Ci::Command(text) => Line::styled(format!("$ {text}"), fg(t.aqua)),
+            // The ✗ is also what error-jump (e / E) stops on, since "exit code 1" alone has no error word.
+            Ci::Error(text) => {
+                Line::styled(format!("✗ {text}"), fg(t.red).add_modifier(Modifier::BOLD))
+            }
+            Ci::Warning(text) => Line::styled(format!("⚠ {text}"), fg(t.yellow)),
+            Ci::Plain { text, indented } => {
+                let mut line = colorize(&text, look);
+                if indented {
+                    line.spans.insert(0, Span::raw("  "));
+                }
+                line
+            }
+        })
+        .collect()
 }
 
 fn looks_markdown(text: &str) -> bool {
@@ -250,12 +313,15 @@ fn cell(value: &Value) -> String {
         Value::Null => "null".to_string(),
         other => other.to_string(),
     };
-    let text = text.replace('\n', " ");
+    truncate_cell(&text.replace('\n', " "))
+}
+
+fn truncate_cell(text: &str) -> String {
     if text.chars().count() > MAX_CELL_CHARS {
         let cut: String = text.chars().take(MAX_CELL_CHARS - 1).collect();
         format!("{cut}…")
     } else {
-        text
+        text.to_string()
     }
 }
 

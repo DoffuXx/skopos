@@ -5,6 +5,7 @@ use crate::{
     mask::scrub,
     md,
     parse::{Call, Kind, Status},
+    pipeline,
     shape::{self, MAX_LINES},
     tail::LiveOutput,
     theme::Theme,
@@ -170,7 +171,7 @@ pub fn detail_text(
         Line::raw(""),
     ];
     if call.patch.is_empty() {
-        lines.extend(input_lines(call, hl, look));
+        lines.extend(input_lines(call, hl, look, width));
     } else {
         lines.extend(shape::diff_lines(call, hl, look, width));
     }
@@ -332,7 +333,7 @@ fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
-fn input_lines(call: &Call, hl: &Highlighter, look: &Look) -> Vec<Line<'static>> {
+fn input_lines(call: &Call, hl: &Highlighter, look: &Look, width: usize) -> Vec<Line<'static>> {
     let prompt_style = fg(look.theme.aqua);
     let is_shell = call.input_lang == "sh";
     let lang = if call.input_lang.is_empty() {
@@ -347,7 +348,11 @@ fn input_lines(call: &Call, hl: &Highlighter, look: &Look) -> Vec<Line<'static>>
             .map(|l| Line::styled(format!("$ {l}"), prompt_style))
             .collect();
     };
-    let mut lines = hl.lines(&call.input, syntax);
+    // A pipeline or && chain is shown one stage per line; the raw input below still has the command as sent.
+    let split = is_shell
+        .then(|| pipeline::format_command(&call.input, width.saturating_sub(2)))
+        .flatten();
+    let mut lines = hl.lines(split.as_deref().unwrap_or(&call.input), syntax);
     if is_shell {
         for (i, line) in lines.iter_mut().enumerate() {
             let prompt = if i == 0 { "$ " } else { "  " };
