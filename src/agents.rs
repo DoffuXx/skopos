@@ -91,12 +91,8 @@ mod tests {
         assert_eq!(first.new_agents.len(), 1);
         let (id, meta) = &first.new_agents[0];
         assert_eq!(
-            (
-                id.as_str(),
-                meta.tool_use_id.as_deref(),
-                meta.description.as_str()
-            ),
-            ("abc", Some("toolu_1"), "look around")
+            (id.as_str(), meta.tool_use_id.as_deref()),
+            ("abc", Some("toolu_1"))
         );
         assert_eq!(first.lines, ["one", "two"]);
         // A second poll sees nothing new, then only what was appended.

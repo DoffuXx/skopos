@@ -857,7 +857,6 @@ mod tests {
             "ag1",
             AgentMeta {
                 tool_use_id: Some("t2".into()),
-                description: "look".into(),
             },
         );
         c.feed(&use_line("t3", "Bash", None));

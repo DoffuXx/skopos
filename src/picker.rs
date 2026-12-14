@@ -268,6 +268,8 @@ mod tests {
             selected: 0,
             state: ListState::default(),
             current: PathBuf::new(),
+            popup: Rect::default(),
+            list_area: Rect::default(),
         }
     }
 
