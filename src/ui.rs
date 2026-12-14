@@ -60,7 +60,18 @@ pub fn row(call: &Call, look: &Look, info: &RowInfo, note: Option<&str>) -> List
             Span::styled(
                 if fold.run {
                     // The first call stands for the whole run: `Read ×12`.
-                    format!("  {arrow} ×{}", fold.children + 1)
+                    let total = fold.children + 1;
+                    // How many different targets, but only when some repeat; all different says nothing more.
+                    let targets = if fold.unique > 0 && fold.unique < total {
+                        format!(
+                            " · {} {}",
+                            fold.unique,
+                            target_noun(&call.name, fold.unique)
+                        )
+                    } else {
+                        String::new()
+                    };
+                    format!("  {arrow} ×{total}{targets}")
                 } else {
                     format!(
                         "  {arrow} {} {noun}{}",
@@ -73,6 +84,18 @@ pub fn row(call: &Call, look: &Look, info: &RowInfo, note: Option<&str>) -> List
         );
     }
     ListItem::new(line)
+}
+
+// What a lookup's targets are called: reads and listings touch files, searches patterns, fetches URLs.
+fn target_noun(tool: &str, count: usize) -> &'static str {
+    let (one, many) = match tool {
+        "Grep" | "Glob" => ("pattern", "patterns"),
+        "WebFetch" => ("URL", "URLs"),
+        "WebSearch" => ("query", "queries"),
+        "LS" => ("folder", "folders"),
+        _ => ("file", "files"),
+    };
+    if count == 1 { one } else { many }
 }
 
 // A few words on a call that started a subagent: still working, or what it used. Rows are narrow, so only this.
@@ -550,6 +573,31 @@ mod tests {
         ] {
             assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
         }
+    }
+
+    #[test]
+    fn a_run_of_reads_says_how_many_files_when_some_repeat() {
+        let mut calls = crate::parse::Calls::default();
+        for (n, file) in ["a", "b", "a", "b", "a", "b"].iter().enumerate() {
+            calls.feed(&format!(
+                r#"{{"type":"assistant","uuid":"u{n}","message":{{"content":[{{"type":"tool_use","id":"t{n}","name":"Read","input":{{"file_path":"/{file}.rs"}}}}]}}}}"#
+            ));
+            calls.feed(&format!(
+                r#"{{"type":"user","uuid":"r{n}","message":{{"content":[{{"type":"tool_result","tool_use_id":"t{n}","content":"x"}}]}}}}"#
+            ));
+        }
+        let look = Look {
+            icons: Icons::plain(),
+            theme: Theme::default(),
+            flow: true,
+        };
+        let rows = calls.rows(&Default::default());
+        assert_eq!(rows.len(), 1);
+        let info = rows[0];
+        let fold = info.fold.unwrap();
+        assert_eq!((fold.children, fold.unique), (5, 2));
+        let item = format!("{:?}", row(&calls.list[0], &look, &info, None));
+        assert!(item.contains("×6 · 2 files"), "{item}");
     }
 
     #[test]

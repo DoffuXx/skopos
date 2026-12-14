@@ -90,6 +90,8 @@ pub struct Fold {
     pub collapsed: bool,
     // A run of the same tool folded into its first call, rather than the calls of a subagent.
     pub run: bool,
+    // For a run: how many different targets (files, patterns, URLs) its calls had.
+    pub unique: usize,
 }
 
 #[derive(Default)]
@@ -475,6 +477,11 @@ impl Calls {
                         children: last - first,
                         collapsed,
                         run: true,
+                        unique: self.list[first..=last]
+                            .iter()
+                            .map(|c| c.summary.as_str())
+                            .collect::<HashSet<_>>()
+                            .len(),
                     }),
                 });
                 if !collapsed {
@@ -510,6 +517,7 @@ impl Calls {
                     children: kids.len(),
                     collapsed,
                     run: false,
+                    unique: 0,
                 }),
             });
             if !collapsed {
@@ -1141,7 +1149,8 @@ mod tests {
             Some(Fold {
                 children: 3,
                 collapsed: true,
-                run: true
+                run: true,
+                unique: 4
             })
         );
         // Open, the other calls of the run sit under it, and each knows its parent.
@@ -1273,7 +1282,8 @@ mod tests {
             Some(Fold {
                 children: 2,
                 collapsed: true,
-                run: false
+                run: false,
+                unique: 0
             })
         );
         // Flipping the default expands it again.
