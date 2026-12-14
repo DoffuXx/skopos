@@ -59,6 +59,7 @@ Use a release build: the syntax highlighter is slow in debug.
 | `p` | open the chat picker |
 | `Tab` / `Shift+Tab` | next older / next newer chat |
 | `t` | cycle the built-in themes |
+| `v` | switch the flow view (pipelines, CI steps) on or off |
 
 ## What it shows
 
@@ -69,9 +70,9 @@ Use a release build: the syntax highlighter is slow in debug.
 - **Edits as diffs.** `Edit` and `Write` show what changed: line numbers on both sides, +/- markers, syntax colors, and a `+2 -1` badge in the list.
 - **Output drawn by its shape.** JSON is pretty-printed, and an array of objects (a database result) becomes a table with columns in query order. Markdown results from MCP tools get headings, tables and highlighted fences. Image results show their type and size.
 - **Logs you can skim.** Error and warning lines are colored, `passed` goes green, and `path:line:col` and URLs stand out. Paths like `src/errors/x.ts` and counts like `0 errors` are not flagged.
-- **Pipelines you can read.** A command with `|`, `&&`, `||` or `;` is shown one stage per line in the details view, with the pipe stages indented under the command they feed. Short one-liners stay as they are, and the raw input below still shows the command as sent.
+- **Pipelines you can read.** A command with `|`, `&&`, `||` or `;` is drawn as a flow, one stage per line (see [the flow view](#the-flow-view)). Short one-liners stay as they are, and the raw input below still shows the command as sent.
 - **Column output as tables.** `ps aux`, `docker ps`, `kubectl get` and anything else that is a header over aligned columns is drawn as a table, with numbers right-aligned and empty cells (a container with no ports) kept in place.
-- **CI logs, cleaned up.** GitHub Actions output (`gh run view --log`) loses its timestamps; each step gets a header, `##[group]` blocks are indented, and `##[error]` / `##[warning]` lines are marked `✗` and `⚠`, so `e` jumps straight to the failure. Color escape codes are stripped from all output.
+- **CI logs, cleaned up.** GitHub Actions output (`gh run view --log`) loses its timestamps and gets a strip of steps on top with each one's result and duration. `##[group]` blocks are indented, and `##[error]` / `##[warning]` lines are marked `✗` and `⚠`, so `e` jumps straight to the failure. Color escape codes are stripped from all output.
 - **Long lines wrap** with a dim `↪` on each continuation row, so a wrapped line never reads as a new one.
 - **Long logs keep both ends.** Past 2,000 lines you get the first 400, a `… N lines hidden …` marker, and the rest from the end, because a build's verdict is at the bottom. A `Read` keeps the start of the file.
 - Syntax highlighting for Bash commands, SQL queries, `Read` output (by file extension, with right-aligned line numbers) and diffs.
@@ -86,6 +87,24 @@ Use a release build: the syntax highlighter is slow in debug.
 - **Copy.** `y` puts the selected call's output and stderr on the clipboard, with secrets redacted like on screen. It uses the terminal's clipboard escape (OSC 52), so it works over SSH and in WSL if your terminal supports it; inside tmux, set `set -g set-clipboard on`.
 - **Layout.** `[` and `]` resize the panes, `s` swaps them, `o` stacks them. On a wide terminal the details view stops stretching at 140 columns.
 - **Chats.** `p` opens a picker over your 200 newest sessions, with the project, age and title of each. Type to filter (every word must match), `↑`/`↓` to move, `Enter` to open. `Tab` and `Shift+Tab` step to the next older or newer chat without opening the picker.
+
+## The flow view
+
+Pipelines and CI logs are drawn as a flow instead of a wall of text.
+
+A shell pipeline becomes a rail. Each stage hangs off it with a glyph for what it does (filter, sort, download, git...), the connector says how the stage is reached, and the last node is the result:
+
+![A command chain drawn as a rail, with connectors and notes](docs/flow-rail.png)
+
+- `▶` data flows into the next stage (`|`), `✓` runs if the last one succeeded (`&&`), `✗` runs if it failed (`||`).
+- Notes point out what the command does to the data that its name does not: `2>&1` (stderr merged into stdout), `> file` (writes), `>> file` (appends), `2>/dev/null` (stderr discarded), `tee file` (also saves to) and `< file` (reads).
+- The final node shows the result: done, failed or running, and how many lines of output (and stderr) came back.
+
+A GitHub Actions log gets a strip of steps, colored by result, with how long each took:
+
+![A CI log with a strip of steps, green for passed, red for failed](docs/flow-ci.png)
+
+Press `v` to switch the flow view off and see the plain command and cleaned log instead. The look needs a [Nerd Font](https://www.nerdfonts.com) for the arrows and glyphs; with `--plain` the arrows become `▶` and the glyphs are dropped, and everything still lines up.
 
 ## Ask Claude
 
@@ -125,6 +144,7 @@ vhs examples/gruvbox.tape && rm docs/gruvbox.gif
 ## Limits
 
 - Error and warning coloring is a keyword heuristic, so an unusual log format may be missed or over-colored.
+- The rail shows what the command says, not what each stage printed: the transcript only keeps the final output.
 - Command splitting handles one-line commands only; heredocs, multi-line scripts and anything with unbalanced quotes are left as written.
 - A table is drawn only when every line fits the header's columns, so a ragged or wrapped listing stays plain text. CI cleanup recognizes GitHub Actions logs only.
 - Search covers the details view only, and a match split across a wrapped line break is not found.

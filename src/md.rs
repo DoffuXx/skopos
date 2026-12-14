@@ -299,6 +299,7 @@ mod tests {
         Look {
             icons: Icons::plain(),
             theme: Theme::default(),
+            flow: true,
         }
     }
 

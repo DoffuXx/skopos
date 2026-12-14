@@ -3,10 +3,10 @@ use std::sync::OnceLock;
 
 // ---- shell commands: one stage per line ----
 
-struct Piece {
+pub struct Piece {
     // The operator in front of this stage; empty for the first.
-    op: &'static str,
-    text: String,
+    pub op: &'static str,
+    pub text: String,
 }
 
 // Splits a one-line shell command at its top-level | || |& && ; and gives up (None) on anything it cannot read
@@ -97,29 +97,47 @@ fn parse(cmd: &str) -> Option<Vec<Piece>> {
     (pieces.len() > 1).then_some(pieces)
 }
 
-// A pipeline or && chain reads best top to bottom, but a short one-liner is better left alone.
-pub fn format_command(cmd: &str, width: usize) -> Option<String> {
+// A pipeline or && chain reads best as a flow, but a short one-liner is better left alone: unless it is long,
+// has three or more stages, or redirects something worth pointing out.
+pub fn flow(cmd: &str, width: usize) -> Option<Vec<Piece>> {
     let pieces = parse(cmd)?;
-    if pieces.len() < 3 && cmd.chars().count() + 2 <= width {
-        return None;
+    let short = pieces.len() < 3 && cmd.chars().count() + 2 <= width;
+    (!short || pieces.iter().any(|p| annotate(&p.text).is_some())).then_some(pieces)
+}
+
+// What a stage does to the data that is not obvious from its name: where output goes, what is read, what is saved.
+pub fn annotate(stage: &str) -> Option<String> {
+    static REDIRECT: OnceLock<Regex> = OnceLock::new();
+    static TEE: OnceLock<Regex> = OnceLock::new();
+    static READ: OnceLock<Regex> = OnceLock::new();
+    let redirect = REDIRECT
+        .get_or_init(|| Regex::new(r"(?P<fd>&|\d)?(?P<op>>>?)\s*(?P<to>[^\s&|;>]+)").unwrap());
+    let tee =
+        TEE.get_or_init(|| Regex::new(r"\btee\s+(?:-a\s+)?(?P<to>[^\s|;&-][^\s|;&]*)").unwrap());
+    let read = READ.get_or_init(|| Regex::new(r"(?:^|\s)<\s*(?P<from>[^\s<|;&]+)").unwrap());
+
+    let mut notes: Vec<String> = Vec::new();
+    if stage.contains("2>&1") {
+        notes.push("stderr merged into stdout".into());
     }
-    let mut lines: Vec<String> = Vec::new();
-    // Pipe stages sit two columns in from the command they feed.
-    let mut pipe_indent = 2;
-    for piece in pieces {
-        match piece.op {
-            "" | ";" => {
-                pipe_indent = 2;
-                lines.push(piece.text);
-            }
-            "&&" | "||" => {
-                pipe_indent = piece.op.len() + 1 + 2;
-                lines.push(format!("{} {}", piece.op, piece.text));
-            }
-            pipe => lines.push(format!("{:pipe_indent$}{pipe} {}", "", piece.text)),
-        }
+    for found in redirect.captures_iter(stage) {
+        let (fd, to) = (found.name("fd").map_or("", |m| m.as_str()), &found["to"]);
+        let append = &found["op"] == ">>";
+        notes.push(match (to, fd) {
+            ("/dev/null", "2") => "stderr discarded".to_string(),
+            ("/dev/null", _) => "output discarded".to_string(),
+            (_, "2") => format!("stderr to {to}"),
+            _ if append => format!("appends to {to}"),
+            _ => format!("writes {to}"),
+        });
     }
-    Some(lines.join("\n"))
+    if let Some(found) = tee.captures(stage) {
+        notes.push(format!("also saves to {}", &found["to"]));
+    }
+    if let Some(found) = read.captures(stage) {
+        notes.push(format!("reads {}", &found["from"]));
+    }
+    (!notes.is_empty()).then(|| notes.join(" · "))
 }
 
 // ---- column-aligned output: ps, docker ps, kubectl get ----
@@ -234,6 +252,58 @@ pub enum Ci {
     Plain { text: String, indented: bool },
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum StepState {
+    Ok,
+    Warn,
+    Failed,
+}
+
+pub struct CiStep {
+    pub name: String,
+    pub state: StepState,
+    // First to last timestamp inside the step; None when the log carries no time.
+    pub ms: Option<i64>,
+}
+
+pub struct CiLog {
+    pub items: Vec<Ci>,
+    pub steps: Vec<CiStep>,
+}
+
+struct StepAcc {
+    name: String,
+    errors: usize,
+    warnings: usize,
+    first: Option<i64>,
+    last: Option<i64>,
+}
+
+impl StepAcc {
+    fn new(name: String) -> Self {
+        Self {
+            name,
+            errors: 0,
+            warnings: 0,
+            first: None,
+            last: None,
+        }
+    }
+
+    fn finish(self) -> CiStep {
+        let state = match (self.errors, self.warnings) {
+            (0, 0) => StepState::Ok,
+            (0, _) => StepState::Warn,
+            _ => StepState::Failed,
+        };
+        CiStep {
+            name: self.name,
+            state,
+            ms: self.first.zip(self.last).map(|(a, b)| b - a),
+        }
+    }
+}
+
 const MAX_CI_PREFIX: usize = 100;
 // Enough lines to tell a CI log from ordinary output.
 const CI_SAMPLE: usize = 30;
@@ -241,16 +311,13 @@ const CI_SAMPLE: usize = 30;
 fn timestamp_line() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(
-            r"^(?P<prefix>.*?)\s?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z(?:\s(?P<msg>.*))?$",
-        )
-        .unwrap()
+        Regex::new(r"^(?P<prefix>.*?)\s?(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)(?:\s(?P<msg>.*))?$").unwrap()
     })
 }
 
 // A GitHub Actions log: lines stamped with a UTC time and workflow commands like ##[group] and ##[error].
-// The stamps are noise to a reader, and the markers say where steps and failures are.
-pub fn ci_log(text: &str) -> Option<Vec<Ci>> {
+// The stamps are noise to a reader, but they give each step its duration, and the markers say which step failed.
+pub fn ci_log(text: &str) -> Option<CiLog> {
     let re = timestamp_line();
     let stamped = |line: &str| {
         let line = line.trim_start_matches('\u{feff}');
@@ -267,92 +334,153 @@ pub fn ci_log(text: &str) -> Option<Vec<Ci>> {
     if sample.len() < 3 || sample.iter().filter(|l| stamped(l)).count() * 10 < sample.len() * 7 {
         return None;
     }
-    let mut out = Vec::new();
-    let (mut last_step, mut in_group) = (String::new(), false);
+    let mut items = Vec::new();
+    let mut steps = Vec::new();
+    let mut acc: Option<StepAcc> = None;
+    let (mut last_prefix, mut in_group) = (String::new(), false);
     for raw in text.lines() {
         let raw = raw.trim_start_matches('\u{feff}');
-        let (step, msg) = match re.captures(raw) {
+        let (prefix, msg, ms) = match re.captures(raw) {
             Some(c) if c["prefix"].len() <= MAX_CI_PREFIX => (
                 c["prefix"].trim().to_string(),
                 c.name("msg").map_or("", |m| m.as_str()),
+                chrono::DateTime::parse_from_rfc3339(&c["ts"])
+                    .ok()
+                    .map(|d| d.timestamp_millis()),
             ),
-            _ => (String::new(), raw),
+            _ => (String::new(), raw, None),
         };
-        if !step.is_empty() && step != last_step {
-            out.push(Ci::Step(step.clone()));
-            (last_step, in_group) = (step, false);
+        // `gh run view --log` names the step on every line; a raw job log has only ##[group] headings,
+        // so there each group opens a step.
+        let group = msg.strip_prefix("##[group]");
+        let new_step = if !prefix.is_empty() {
+            (prefix != last_prefix).then(|| prefix.clone())
+        } else if last_prefix.is_empty() {
+            group.map(str::to_string)
+        } else {
+            None
+        };
+        if let Some(name) = new_step {
+            steps.extend(acc.take().map(StepAcc::finish));
+            acc = Some(StepAcc::new(name.clone()));
+            if !prefix.is_empty() {
+                items.push(Ci::Step(prefix.clone()));
+                (last_prefix, in_group) = (prefix, false);
+            }
         }
-        if let Some(name) = msg.strip_prefix("##[group]") {
-            out.push(Ci::Group(name.to_string()));
+        let step = acc.get_or_insert_with(|| StepAcc::new("log".to_string()));
+        if let Some(ms) = ms {
+            step.first.get_or_insert(ms);
+            step.last = Some(ms);
+        }
+        if let Some(name) = group {
+            items.push(Ci::Group(name.to_string()));
             in_group = true;
         } else if msg.starts_with("##[endgroup]") {
             in_group = false;
         } else if msg.starts_with("##[debug]") {
             continue;
         } else if let Some(text) = msg.strip_prefix("##[error]") {
-            out.push(Ci::Error(text.to_string()));
+            step.errors += 1;
+            items.push(Ci::Error(text.to_string()));
         } else if let Some(text) = msg.strip_prefix("##[warning]") {
-            out.push(Ci::Warning(text.to_string()));
+            step.warnings += 1;
+            items.push(Ci::Warning(text.to_string()));
         } else if let Some(text) = msg.strip_prefix("##[command]") {
-            out.push(Ci::Command(text.to_string()));
+            items.push(Ci::Command(text.to_string()));
         } else {
-            out.push(Ci::Plain {
+            items.push(Ci::Plain {
                 text: msg.to_string(),
                 indented: in_group,
             });
         }
     }
-    Some(out)
+    steps.extend(acc.map(StepAcc::finish));
+    Some(CiLog { items, steps })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn cmd(c: &str) -> Option<String> {
-        format_command(c, 40)
+    fn flow_of(c: &str) -> Option<Vec<(&'static str, String)>> {
+        flow(c, 40).map(|p| p.into_iter().map(|p| (p.op, p.text)).collect())
+    }
+
+    fn texts(c: &str) -> Vec<String> {
+        flow_of(c).unwrap().into_iter().map(|(_, t)| t).collect()
+    }
+
+    fn ops(c: &str) -> Vec<&'static str> {
+        flow_of(c).unwrap().into_iter().map(|(o, _)| o).collect()
     }
 
     #[test]
-    fn pipelines_and_chains_split_one_stage_per_line() {
+    fn pipelines_and_chains_split_into_stages_with_their_operators() {
+        let c = "cat access.log | grep 500 | sort | uniq -c";
+        assert_eq!(texts(c), ["cat access.log", "grep 500", "sort", "uniq -c"]);
+        assert_eq!(ops(c), ["", "|", "|", "|"]);
+        let c = "cd app && npm ci && npm test | tail -n 5";
+        assert_eq!(texts(c), ["cd app", "npm ci", "npm test", "tail -n 5"]);
+        assert_eq!(ops(c), ["", "&&", "&&", "|"]);
         assert_eq!(
-            cmd("cat access.log | grep 500 | sort | uniq -c").unwrap(),
-            "cat access.log\n  | grep 500\n  | sort\n  | uniq -c"
+            ops("make 2>&1 | tee out.log || echo failed"),
+            ["", "|", "||"]
         );
-        assert_eq!(
-            cmd("cd app && npm ci && npm test | tail -n 5").unwrap(),
-            "cd app\n&& npm ci\n&& npm test\n     | tail -n 5"
-        );
-        assert_eq!(
-            cmd("make 2>&1 | tee out.log || echo failed").unwrap(),
-            "make 2>&1\n  | tee out.log\n|| echo failed"
-        );
+        assert_eq!(ops("a |& b | c"), ["", "|&", "|"]);
     }
 
     #[test]
-    fn short_commands_and_anything_unclear_stay_as_written() {
-        assert_eq!(cmd("ls | wc -l"), None);
-        assert_eq!(format_command("ls | wc -l", 5).unwrap(), "ls\n  | wc -l");
+    fn short_commands_stay_unless_they_redirect_something_or_anything_is_unclear() {
+        assert_eq!(flow_of("ls | wc -l"), None);
+        assert!(flow("ls | wc -l", 5).is_some());
+        // Two short stages, but the redirect is worth pointing out.
+        assert!(flow_of("make 2>&1 | tee out.log").is_some());
         for unclear in [
             "cat <<EOF | grep x",
             "run | ",
             "echo 'open | quote | here | x",
             "line one\nline two | x | y | z",
         ] {
-            assert_eq!(cmd(unclear), None, "{unclear:?}");
+            assert_eq!(flow_of(unclear), None, "{unclear:?}");
         }
         // Operators inside quotes, $(...), backticks, ${...} and [[ ]] are not stage boundaries.
         assert_eq!(
-            cmd("echo \"a && b\"; echo $(a | b); echo `a | b`; echo ${x:-a|b}; [[ a || b ]]")
-                .unwrap(),
-            "echo \"a && b\"\necho $(a | b)\necho `a | b`\necho ${x:-a|b}\n[[ a || b ]]"
+            texts("echo \"a && b\"; echo $(a | b); echo `a | b`; echo ${x:-a|b}; [[ a || b ]]"),
+            [
+                "echo \"a && b\"",
+                "echo $(a | b)",
+                "echo `a | b`",
+                "echo ${x:-a|b}",
+                "[[ a || b ]]"
+            ]
         );
         assert_eq!(
-            cmd("echo 'a | b' | cat | sort | uniq -c").unwrap(),
-            "echo 'a | b'\n  | cat\n  | sort\n  | uniq -c"
+            texts("echo 'a | b' | cat | sort | uniq -c"),
+            ["echo 'a | b'", "cat", "sort", "uniq -c"]
         );
-        assert_eq!(cmd("sleep 1 &"), None);
-        assert_eq!(cmd("a; b; c").unwrap(), "a\nb\nc");
+        assert_eq!(flow_of("sleep 1 &"), None);
+        assert_eq!(ops("a; b; c"), ["", ";", ";"]);
+    }
+
+    #[test]
+    fn stages_are_annotated_with_what_they_do_to_the_data() {
+        let note = |s: &str| annotate(s).unwrap_or_default();
+        assert_eq!(note("make 2>&1"), "stderr merged into stdout");
+        assert_eq!(note("npm test 2>/dev/null"), "stderr discarded");
+        assert_eq!(note("run > /dev/null"), "output discarded");
+        assert_eq!(note("run &>/dev/null"), "output discarded");
+        assert_eq!(note("echo hi > out.txt"), "writes out.txt");
+        assert_eq!(note("echo hi >> out.txt"), "appends to out.txt");
+        assert_eq!(note("run 2> err.log"), "stderr to err.log");
+        assert_eq!(note("tee -a build.log"), "also saves to build.log");
+        assert_eq!(note("sort < in.txt"), "reads in.txt");
+        assert_eq!(
+            note("make 2>&1 > all.log"),
+            "stderr merged into stdout · writes all.log"
+        );
+        assert_eq!(annotate("grep x file"), None);
+        assert_eq!(annotate("awk '{print $1}'"), None);
     }
 
     #[test]
@@ -403,7 +531,7 @@ mod tests {
                    2026-12-14T11:16:01.0000000Z ##[endgroup]\n\
                    2026-12-14T11:16:02.0000000Z done\n\
                    2026-12-14T11:16:03.0000000Z ##[error]Process completed with exit code 1.\n";
-        let items = ci_log(log).unwrap();
+        let items = ci_log(log).unwrap().items;
         assert!(matches!(&items[0], Ci::Group(g) if g == "Run npm test"));
         assert!(matches!(&items[1], Ci::Plain { text, indented: true } if text == "npm test"));
         assert!(matches!(&items[2], Ci::Plain { text, indented: false } if text == "done"));
@@ -415,7 +543,7 @@ mod tests {
         let log = "build Set up job 2026-12-14T11:16:00.1Z Current runner version\n\
                    build Set up job 2026-12-14T11:16:00.2Z Runner Image\n\
                    build Run tests 2026-12-14T11:16:01.0Z ##[warning]slow test\n";
-        let items = ci_log(log).unwrap();
+        let items = ci_log(log).unwrap().items;
         let steps: Vec<&str> = items
             .iter()
             .filter_map(|i| {
@@ -434,5 +562,36 @@ mod tests {
     fn ordinary_output_is_not_a_ci_log() {
         assert!(ci_log("one\ntwo\nthree\nfour\n").is_none());
         assert!(ci_log("Built at 2026-12-14T11:16:00Z\nok\nok\nok\n").is_none());
+    }
+
+    #[test]
+    fn steps_get_a_state_and_a_duration_from_their_timestamps() {
+        let log = "build Set up job 2026-12-14T11:16:00.000Z one\n\
+                   build Set up job 2026-12-14T11:16:01.500Z two\n\
+                   build Run tests 2026-12-14T11:16:02.000Z ##[warning]slow\n\
+                   build Run tests 2026-12-14T11:16:07.000Z ##[error]boom\n";
+        let steps = ci_log(log).unwrap().steps;
+        assert_eq!(steps.len(), 2);
+        assert_eq!(
+            (steps[0].name.as_str(), steps[0].state, steps[0].ms),
+            ("build Set up job", StepState::Ok, Some(1500))
+        );
+        assert_eq!(
+            (steps[1].name.as_str(), steps[1].state, steps[1].ms),
+            ("build Run tests", StepState::Failed, Some(5000))
+        );
+    }
+
+    #[test]
+    fn a_raw_job_log_takes_its_steps_from_the_groups() {
+        let log = "2026-12-14T11:16:00.0Z ##[group]Run actions/checkout@v4\n\
+                   2026-12-14T11:16:01.0Z fetching\n\
+                   2026-12-14T11:16:01.0Z ##[endgroup]\n\
+                   2026-12-14T11:16:02.0Z ##[group]Run cargo test\n\
+                   2026-12-14T11:16:09.0Z ok\n";
+        let steps = ci_log(log).unwrap().steps;
+        let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Run actions/checkout@v4", "Run cargo test"]);
+        assert_eq!(steps[1].ms, Some(7000));
     }
 }

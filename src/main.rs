@@ -1,4 +1,5 @@
 mod ask;
+mod flow;
 mod highlight;
 mod icons;
 mod mask;
@@ -107,7 +108,16 @@ fn main() -> color_eyre::Result<()> {
         .iter()
         .position(|name| Theme::builtin(name).as_ref() == Some(&theme));
     let terminal = ratatui::init();
-    let result = App::new(path, Look { icons, theme }, theme_index).run(terminal);
+    let result = App::new(
+        path,
+        Look {
+            icons,
+            theme,
+            flow: true,
+        },
+        theme_index,
+    )
+    .run(terminal);
     ratatui::restore();
     result
 }
@@ -455,12 +465,12 @@ impl App {
                 format!(" · /{}{found}", self.query)
             };
             format!(
-                "esc back · j/k J/K g/G scroll · / search · n/N next · e/E error · y copy · a ask · p chats · t theme{query}"
+                "esc back · j/k J/K g/G scroll · / search · n/N next · e/E error · y copy · a ask · p chats · t theme · v flow{query}"
             )
         } else {
             let follow = if self.follow { "follow" } else { "paused" };
             format!(
-                "{} rows · {follow} · j/k move · enter details · f follow · [ ] resize · s swap · o stack · y copy · p chats · tab next chat · t theme · q quit",
+                "{} rows · {follow} · j/k move · enter details · f follow · [ ] resize · s swap · o stack · y copy · p chats · tab next chat · t theme · v flow · q quit",
                 self.calls.list.len()
             )
         };
@@ -550,6 +560,7 @@ impl App {
             KeyCode::Tab => self.step_session(1),
             KeyCode::BackTab => self.step_session(-1),
             KeyCode::Char('t') => self.cycle_theme(),
+            KeyCode::Char('v') => self.toggle_flow(),
             _ => return false,
         }
         true
@@ -608,6 +619,15 @@ impl App {
             None => "already on the oldest chat".to_string(),
         };
         self.toast = Some((message, Instant::now()));
+    }
+
+    // Flow view on: pipelines as a rail and CI logs with a step strip. Off: the plain command and cleaned log.
+    fn toggle_flow(&mut self) {
+        self.look.flow = !self.look.flow;
+        self.cache = None;
+        self.view_cache = None;
+        let state = if self.look.flow { "on" } else { "off" };
+        self.toast = Some((format!("flow view {state}"), Instant::now()));
     }
 
     fn cycle_theme(&mut self) {

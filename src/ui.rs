@@ -1,5 +1,6 @@
 use crate::{
     ask::Ask,
+    flow,
     highlight::Highlighter,
     icons::Icons,
     mask::scrub,
@@ -19,6 +20,8 @@ use ratatui::{
 pub struct Look {
     pub icons: Icons,
     pub theme: Theme,
+    // The pipeline flow view (rail and step chips); off shows the plain command and cleaned log.
+    pub flow: bool,
 }
 
 fn fg(color: crate::theme::Rgb) -> Style {
@@ -336,6 +339,13 @@ fn count(n: usize, noun: &str) -> String {
 fn input_lines(call: &Call, hl: &Highlighter, look: &Look, width: usize) -> Vec<Line<'static>> {
     let prompt_style = fg(look.theme.aqua);
     let is_shell = call.input_lang == "sh";
+    // A pipeline or && chain is drawn as a flow; the raw input below still shows the command as sent.
+    if is_shell
+        && look.flow
+        && let Some(pieces) = pipeline::flow(&call.input, width.saturating_sub(2))
+    {
+        return flow::rail(&pieces, call, hl, look);
+    }
     let lang = if call.input_lang.is_empty() {
         "json"
     } else {
@@ -348,11 +358,7 @@ fn input_lines(call: &Call, hl: &Highlighter, look: &Look, width: usize) -> Vec<
             .map(|l| Line::styled(format!("$ {l}"), prompt_style))
             .collect();
     };
-    // A pipeline or && chain is shown one stage per line; the raw input below still has the command as sent.
-    let split = is_shell
-        .then(|| pipeline::format_command(&call.input, width.saturating_sub(2)))
-        .flatten();
-    let mut lines = hl.lines(split.as_deref().unwrap_or(&call.input), syntax);
+    let mut lines = hl.lines(&call.input, syntax);
     if is_shell {
         for (i, line) in lines.iter_mut().enumerate() {
             let prompt = if i == 0 { "$ " } else { "  " };
@@ -374,6 +380,7 @@ mod tests {
         let look = Look {
             icons: Icons::plain(),
             theme: Theme::default(),
+            flow: true,
         };
         let hl = Highlighter::new(&look.theme);
         let text: String = view_text(&calls.list[0], None, &hl, &look, 80)

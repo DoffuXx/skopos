@@ -1,0 +1,303 @@
+use crate::{
+    highlight::Highlighter,
+    parse::{Call, Status},
+    pipeline::{self, CiLog, Piece, StepState},
+    theme::Rgb,
+    ui::Look,
+};
+use ratatui::{
+    style::{Modifier, Style},
+    text::{Line, Span},
+};
+use unicode_width::UnicodeWidthStr;
+
+// Dark text on a colored chip reads on every theme, light or dark.
+const INK: Rgb = Rgb(0x1e, 0x1e, 0x2e);
+const MAX_STEP_NAME: usize = 28;
+
+pub struct Chip {
+    pub label: String,
+    pub bg: Rgb,
+}
+
+// A row of chips joined by arrows, started on a new row when the next one would not fit.
+pub fn chips(items: &[Chip], width: usize, look: &Look) -> Vec<Line<'static>> {
+    let cap = look.icons.chip_cap;
+    let mut rows: Vec<Vec<&Chip>> = vec![Vec::new()];
+    let mut used = 0;
+    for chip in items {
+        let needed = chip.label.width() + 2 + cap.width();
+        if used + needed > width && used > 0 {
+            rows.push(Vec::new());
+            used = 0;
+        }
+        rows.last_mut().expect("rows is never empty").push(chip);
+        used += needed;
+    }
+    rows.iter()
+        .map(|row| {
+            let mut spans = Vec::new();
+            for (i, chip) in row.iter().enumerate() {
+                let body = Style::new()
+                    .fg(INK.color())
+                    .bg(chip.bg.color())
+                    .add_modifier(Modifier::BOLD);
+                spans.push(Span::styled(format!(" {} ", chip.label), body));
+                // The arrow is this chip's color over the next chip's, so the two join without a seam.
+                let join = Style::new().fg(chip.bg.color());
+                let join = match row.get(i + 1) {
+                    Some(next) => join.bg(next.bg.color()),
+                    None => join,
+                };
+                spans.push(Span::styled(cap, join));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+pub fn duration(ms: i64) -> String {
+    match ms {
+        ..1000 => "<1s".to_string(),
+        1000..60_000 => format!("{:.1}s", ms as f64 / 1000.0),
+        _ => format!("{}m{:02}s", ms / 60_000, ms / 1000 % 60),
+    }
+}
+
+fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max - 1).collect();
+    format!("{cut}…")
+}
+
+// `gh run view --log` puts the job name in front of every step; it is said once instead of on each.
+pub fn shared_job(log: &CiLog) -> Option<String> {
+    let job = log.steps.first()?.name.split_whitespace().next()?;
+    log.steps
+        .iter()
+        .all(|s| {
+            let mut words = s.name.split_whitespace();
+            words.next() == Some(job) && words.next().is_some()
+        })
+        .then(|| job.to_string())
+}
+
+pub fn without_job<'a>(name: &'a str, job: Option<&str>) -> &'a str {
+    match job {
+        Some(job) => name.strip_prefix(job).unwrap_or(name).trim(),
+        None => name,
+    }
+}
+
+// The top of a CI log: one chip per step, green, yellow or red, with how long it took.
+pub fn ci_strip(log: &CiLog, look: &Look, width: usize) -> Vec<Line<'static>> {
+    let (t, icons) = (&look.theme, &look.icons);
+    let shared = shared_job(log);
+    let total: i64 = log.steps.iter().filter_map(|s| s.ms).sum();
+    let mut heading = format!("{}CI", icons.flow_link);
+    if let Some(job) = &shared {
+        heading.push_str(&format!(" · {job}"));
+    }
+    heading.push_str(&format!(" · {} steps", log.steps.len()));
+    if total > 0 {
+        heading.push_str(&format!(" · {}", duration(total)));
+    }
+    let mut items = vec![Chip {
+        label: heading,
+        bg: t.aqua,
+    }];
+    for step in &log.steps {
+        let (icon, bg) = match step.state {
+            StepState::Ok => (icons.ok, t.green),
+            StepState::Warn => (icons.warn, t.yellow),
+            StepState::Failed => (icons.error, t.red),
+        };
+        let name = without_job(&step.name, shared.as_deref());
+        let mut label = format!("{icon} {}", shorten(name, MAX_STEP_NAME));
+        if let Some(ms) = step.ms {
+            label.push_str(&format!(" {}", duration(ms)));
+        }
+        items.push(Chip { label, bg });
+    }
+    let mut lines = chips(&items, width, look);
+    lines.push(Line::raw(""));
+    lines
+}
+
+// A pipeline drawn as a rail: each stage hangs off it, the connector says how data or control reaches the
+// stage, and the last node is the result. Everything on it is read from the command and the call's status.
+pub fn rail(pieces: &[Piece], call: &Call, hl: &Highlighter, look: &Look) -> Vec<Line<'static>> {
+    let (t, icons) = (&look.theme, &look.icons);
+    let fg = |c: Rgb| Style::new().fg(c.color());
+    let dim = fg(t.dim);
+    let note_style = dim.add_modifier(Modifier::ITALIC);
+    let stages = pieces.len();
+    let heading = Chip {
+        label: format!("{}pipeline · {stages} stages", icons.flow_link),
+        bg: t.aqua,
+    };
+    let mut lines = chips(&[heading], usize::MAX, look);
+    let syntax = hl.by_extension("sh");
+    for (i, piece) in pieces.iter().enumerate() {
+        // The connector is how this stage is reached: data flows in, or control passes on success or failure.
+        let (mark, mark_style, meaning) = match piece.op {
+            "" => (icons.flow_node, fg(t.aqua), None),
+            "|" => ("▶", fg(t.blue), None),
+            "|&" => ("▶", fg(t.blue), Some("stderr piped too")),
+            "&&" => (icons.ok, fg(t.green), Some("on success")),
+            "||" => (icons.error, fg(t.red), Some("on failure")),
+            _ => ("·", dim, Some("then")),
+        };
+        let branch = if i == 0 { "╭─" } else { "├─" };
+        let mut spans = vec![
+            Span::styled(branch, dim),
+            Span::styled(mark, mark_style),
+            Span::raw(" "),
+            Span::styled(icons.stage(&piece.text), fg(t.purple)),
+        ];
+        let highlighted = syntax
+            .map(|s| hl.lines(&piece.text, s))
+            .and_then(|l| l.into_iter().next());
+        match highlighted {
+            Some(line) => spans.extend(line.spans),
+            None => spans.push(Span::raw(piece.text.clone())),
+        }
+        let notes: Vec<String> = meaning
+            .map(str::to_string)
+            .into_iter()
+            .chain(pipeline::annotate(&piece.text))
+            .collect();
+        if !notes.is_empty() {
+            spans.push(Span::styled(
+                format!("   {}", notes.join(" · ")),
+                note_style,
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    let (mark, color, verdict) = match call.status {
+        Status::Ok => (icons.ok, t.green, "done"),
+        Status::Error => (icons.error, t.red, "failed"),
+        Status::Running => (icons.running, t.yellow, "running"),
+    };
+    let out = call.output.lines().count();
+    let mut result = format!("{verdict} · {}", count(out, "line"));
+    if out == 0 {
+        result = format!("{verdict} · no output");
+    }
+    let err = call.stderr.lines().count();
+    if err > 0 {
+        result.push_str(&format!(" · stderr {}", count(err, "line")));
+    }
+    lines.push(Line::from(vec![
+        Span::styled("╰─", dim),
+        Span::styled(mark, fg(color).add_modifier(Modifier::BOLD)),
+        Span::raw(" "),
+        Span::styled(result, fg(color)),
+    ]));
+    lines
+}
+
+fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{icons::Icons, theme::Theme};
+
+    fn look(icons: Icons) -> Look {
+        Look {
+            icons,
+            theme: Theme::default(),
+            flow: true,
+        }
+    }
+
+    fn text(line: &Line) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn chips_join_with_an_arrow_in_the_chip_color_over_the_next_chips_color() {
+        let look = look(Icons::nerd());
+        let (a, b) = (Rgb(1, 2, 3), Rgb(9, 8, 7));
+        let items = [
+            Chip {
+                label: "one".into(),
+                bg: a,
+            },
+            Chip {
+                label: "two".into(),
+                bg: b,
+            },
+        ];
+        let rows = chips(&items, 80, &look);
+        assert_eq!(rows.len(), 1);
+        let spans = &rows[0].spans;
+        assert_eq!(spans[1].content, "\u{e0b0}");
+        assert_eq!(
+            (spans[1].style.fg, spans[1].style.bg),
+            (Some(a.color()), Some(b.color()))
+        );
+        // The last arrow has nothing to blend into: terminal background.
+        assert_eq!(
+            (spans[3].style.fg, spans[3].style.bg),
+            (Some(b.color()), None)
+        );
+    }
+
+    #[test]
+    fn chips_wrap_to_a_new_row_instead_of_overflowing() {
+        let look = look(Icons::plain());
+        let items: Vec<Chip> = (0..6)
+            .map(|i| Chip {
+                label: format!("step {i}"),
+                bg: Rgb(0, 0, 0),
+            })
+            .collect();
+        let rows = chips(&items, 30, &look);
+        assert!(rows.len() > 1);
+        assert!(
+            rows.iter().all(|r| text(r).width() <= 30),
+            "{:?}",
+            rows.iter().map(text).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_job_name_is_shared_only_when_every_step_has_it() {
+        use crate::pipeline::CiStep;
+        let step = |n: &str| CiStep {
+            name: n.into(),
+            state: StepState::Ok,
+            ms: None,
+        };
+        let log = |names: &[&str]| CiLog {
+            items: vec![],
+            steps: names.iter().map(|n| step(n)).collect(),
+        };
+        assert_eq!(
+            shared_job(&log(&["build Set up job", "build Run tests"])).as_deref(),
+            Some("build")
+        );
+        assert_eq!(
+            shared_job(&log(&["build Set up job", "test Run tests"])),
+            None
+        );
+        // A single-word step name is the step itself, not job + step.
+        assert_eq!(shared_job(&log(&["build", "build Run"])), None);
+        assert_eq!(without_job("build Run tests", Some("build")), "Run tests");
+        assert_eq!(without_job("Run tests", None), "Run tests");
+    }
+
+    #[test]
+    fn durations_read_naturally() {
+        assert_eq!(duration(40), "<1s");
+        assert_eq!(duration(1500), "1.5s");
+        assert_eq!(duration(75_000), "1m15s");
+    }
+}
