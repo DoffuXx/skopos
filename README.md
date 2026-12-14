@@ -8,7 +8,13 @@ Skopos tails the session transcript in `~/.claude/projects` and pairs each tool 
 
 ## Install
 
-Download the archive for your platform from the [Releases page](https://github.com/DoffuXx/skopos/releases), check it against its `.sha256` file and unpack it. From 0.3.0 on, each release has Linux, macOS and Windows builds (0.2.0 has Linux only). Or build from source:
+From crates.io (the crate is `skopos-tui`; the program it installs is `skopos`):
+
+```sh
+cargo install skopos-tui
+```
+
+Or download the archive for your platform from the [Releases page](https://github.com/DoffuXx/skopos/releases), check it against its `.sha256` file and unpack it. From 0.3.0 on, each release has Linux, macOS and Windows builds (0.2.0 has Linux only). Or build from source:
 
 ```sh
 cargo install --git https://github.com/DoffuXx/skopos
