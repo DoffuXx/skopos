@@ -70,7 +70,8 @@ Press `?` in the app for this list.
 | Key | Action |
 | --- | --- |
 | `y` | copy the selected call's output to the clipboard |
-| `p` | open the chat picker |
+| `p` | open the chat picker (a chat opens in a new tab) |
+| `L` / `H` / `w` | next / previous tab, close the tab |
 | `:` | command palette: find any action by name |
 | `i` | session stats: cost per model, costliest turns |
 | `$` | jump to the costliest turn |

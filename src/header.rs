@@ -33,7 +33,7 @@ pub fn line(calls: &Calls, look: &Look, width: usize, tick: usize) -> Line<'stat
         )]);
     }
     if let (Some(model), true) = (&meta.model, meta.context > 0) {
-        let window = cost::window(model);
+        let window = cost::window(model, meta.peak_context);
         let share = (meta.context as f64 / window as f64).min(1.0);
         let filled = (share * GAUGE_CELLS as f64).round() as usize;
         let color = match share {
@@ -88,6 +88,35 @@ pub fn line(calls: &Calls, look: &Look, width: usize, tick: usize) -> Line<'stat
         spans.push(right);
     }
     Line::from(spans)
+}
+
+// The row of open chats; the shown one is highlighted. Also returns each tab's column range, for clicks.
+pub fn tabs(
+    names: &[&str],
+    active: Option<usize>,
+    look: &Look,
+    x: u16,
+) -> (Line<'static>, Vec<(u16, u16)>) {
+    let t = &look.theme;
+    let mut spans = Vec::new();
+    let mut cells = Vec::new();
+    let mut at = x;
+    for (i, name) in names.iter().enumerate() {
+        let text = format!(" {} {name} ", i + 1);
+        let width = text.chars().count() as u16;
+        let style = if Some(i) == active {
+            Style::new()
+                .bg(t.selection.color())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().add_modifier(Modifier::DIM)
+        };
+        spans.push(Span::styled(text, style));
+        spans.push(Span::raw(" "));
+        cells.push((at, at + width));
+        at += width + 1;
+    }
+    (Line::from(spans), cells)
 }
 
 // How long the prompt cache keeps the conversation cheap; a cold cache means the next message pays full price.
@@ -160,6 +189,9 @@ mod tests {
         assert!(wide.contains("500%") || wide.contains("100%"), "{wide}");
         assert!(wide.contains("cache"), "{wide}");
         assert!(wide.contains("claude-sonnet-5-5"), "{wide}");
+        let (strip, cells) = tabs(&["a", "bb"], Some(1), &look, 0);
+        assert_eq!(text(&strip), " 1 a   2 bb  ");
+        assert_eq!(cells, vec![(0, 5), (6, 12)]);
         let narrow = text(&line(&calls, &look, 30, 0));
         assert!(
             narrow.contains("$2.00") && !narrow.contains("claude-sonnet"),

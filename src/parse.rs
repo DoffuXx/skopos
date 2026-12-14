@@ -103,6 +103,8 @@ pub struct Meta {
     pub reported_at: f64,
     // What the latest main-thread message read: how full the context window is.
     pub context: u64,
+    // The most one message ever read, which bounds the window from below.
+    pub peak_context: u64,
     // When the main thread last answered, and how long its prompt cache lives (5 minutes or 1 hour).
     pub last_at: Option<DateTime<Utc>>,
     pub cache_ttl: u64,
@@ -433,6 +435,7 @@ impl Calls {
     fn on_main_usage(&mut self, v: &Value, usage: Tokens) {
         if usage.prompt() > 0 {
             self.meta.context = usage.prompt();
+            self.meta.peak_context = self.meta.peak_context.max(usage.prompt());
         }
         if usage.write_1h > 0 {
             self.meta.cache_ttl = 3600;

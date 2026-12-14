@@ -10,6 +10,8 @@ All notable changes to Skopos are listed here. The format follows [Keep a Change
 
 ### Added
 - **Header strip.** A line above the panes with the session cost, a context-window gauge (green, yellow past 70%, red past 90%), how long the prompt cache stays warm (`cold` once it expired), the model, and on the right the call running now with a spinner and its elapsed time. What does not fit the width is dropped, least important last. Cost and model left the footer.
+- **Tabs.** A chat chosen in the picker opens in a new tab; the strip appears once two are open. `L` and `H` step through them, `w` closes one, a click switches. A tab reloads its chat when you return to it, so the selection is not kept. `Tab` and `Shift+Tab` still step through all chats in the current tab.
+- **Context window.** The gauge infers a 1M window when the session ever read more than 200K in one message, since transcripts do not record the window.
 - **Cost per turn.** Each prompt row shows what its turn cost; `$` jumps to the costliest one.
 - **Session stats (`i`).** The total, tokens by kind, the subagents' share, a table per model and the five costliest turns.
 - **Command palette (`:`).** Type a few words to find any action by name and run it.

@@ -135,9 +135,10 @@ impl Usage {
     }
 }
 
-// The context window in tokens. Transcripts do not record it, so it comes from the model id: 200K, or 1M for a "[1m]" id.
-pub fn window(model: &str) -> u64 {
-    if model.to_lowercase().contains("1m") {
+// The context window in tokens. Transcripts do not record it, so it is inferred: 1M for a "[1m]" model id or once the
+// session has read more than 200K in one message, otherwise 200K.
+pub fn window(model: &str, peak: u64) -> u64 {
+    if model.to_lowercase().contains("1m") || peak > 200_000 {
         1_000_000
     } else {
         200_000
@@ -178,6 +179,13 @@ mod tests {
         assert_eq!(p("claude-haiku-4-5"), Some((1.0, 5.0)));
         assert_eq!(p("<synthetic>"), None);
         assert_eq!(p("some-other-model"), None);
+    }
+
+    #[test]
+    fn a_window_over_200k_is_inferred_from_what_the_session_read() {
+        assert_eq!(window("claude-sonnet-5-5", 150_000), 200_000);
+        assert_eq!(window("claude-sonnet-5-5", 400_000), 1_000_000);
+        assert_eq!(window("claude-opus-5-5[1m]", 10), 1_000_000);
     }
 
     #[test]

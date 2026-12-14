@@ -113,6 +113,15 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
     Ok(Some(options))
 }
 
+// A short name for a chat's tab: its title, or the first prompt.
+fn tab_name(path: &std::path::Path) -> String {
+    let label = tail::describe(path).label;
+    match label.char_indices().nth(18) {
+        Some((cut, _)) => format!("{}…", &label[..cut]),
+        None => label,
+    }
+}
+
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let options = match parse_args(std::env::args().skip(1)) {
@@ -181,6 +190,11 @@ enum Jump {
 
 struct App {
     path: PathBuf,
+    // Open chats as (file, short name); the one being shown is `path`. Switching reloads that chat from its file.
+    tabs: Vec<(PathBuf, String)>,
+    // Where the tab strip was last drawn, for clicks: its row and each tab's column range.
+    tab_row: u16,
+    tab_cells: Vec<(u16, u16)>,
     tailer: Tailer,
     calls: Calls,
     state: ListState,
@@ -241,6 +255,7 @@ struct App {
 impl App {
     fn new(path: PathBuf, settings: &Settings, look: Look, theme_index: Option<usize>) -> Self {
         let (tx, rx) = mpsc::channel();
+        let tabs = vec![(path.clone(), tab_name(&path))];
         Self {
             agents: AgentFiles::new(&path),
             tailer: Tailer::new(path.clone()),
@@ -270,6 +285,9 @@ impl App {
             problems: None,
             help: None,
             palette: None,
+            tabs,
+            tab_row: 0,
+            tab_cells: Vec::new(),
             tick: 0,
             toggled: HashSet::new(),
             list_offset: 0,
@@ -328,12 +346,22 @@ impl App {
             let paint = Style::new().bg(bg.color()).fg(theme.fg.color());
             frame.render_widget(Block::new().style(paint), frame.area());
         }
-        let [head, main, footer] = Layout::vertical([
+        let strip = u16::from(self.tabs.len() > 1);
+        let [head, tab_strip, main, footer] = Layout::vertical([
             Constraint::Length(1),
+            Constraint::Length(strip),
             Constraint::Min(0),
             Constraint::Length(1),
         ])
         .areas(frame.area());
+        if strip > 0 {
+            let names: Vec<&str> = self.tabs.iter().map(|(_, n)| n.as_str()).collect();
+            let at = self.tabs.iter().position(|(p, _)| *p == self.path);
+            let (line, cells) = header::tabs(&names, at, &self.look, tab_strip.x);
+            frame.render_widget(line, tab_strip);
+            self.tab_row = tab_strip.y;
+            self.tab_cells = cells;
+        }
         self.tick = self.tick.wrapping_add(1);
         frame.render_widget(
             header::line(&self.calls, &self.look, usize::from(head.width), self.tick),
@@ -826,6 +854,9 @@ impl App {
             }
             KeyCode::Tab => self.step_session(1),
             KeyCode::BackTab => self.step_session(-1),
+            KeyCode::Char('L') => self.step_tab(1),
+            KeyCode::Char('H') => self.step_tab(-1),
+            KeyCode::Char('w') => self.close_tab(),
             KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Char('v') => self.toggle_flow(),
             KeyCode::Char('m') => self.toggle_mouse(),
@@ -839,7 +870,7 @@ impl App {
             Some(Outcome::Close) => self.picker = None,
             Some(Outcome::Open(path)) => {
                 self.picker = None;
-                self.switch_to(path);
+                self.open_chat(path, true);
             }
             _ => {}
         }
@@ -931,6 +962,47 @@ impl App {
     }
 
     // Starts over on another transcript; the layout and theme stay as they are.
+    // Shows a chat: in a new tab, or in place of the current one (stepping through the chats).
+    fn open_chat(&mut self, path: PathBuf, new_tab: bool) {
+        if !self.tabs.iter().any(|(p, _)| *p == path) {
+            let entry = (path.clone(), tab_name(&path));
+            match self.tabs.iter().position(|(p, _)| *p == self.path) {
+                Some(here) if !new_tab => self.tabs[here] = entry,
+                _ => self.tabs.push(entry),
+            }
+        }
+        self.switch_to(path);
+    }
+
+    // Steps to the next (+1) or previous (-1) open tab, wrapping around.
+    fn step_tab(&mut self, delta: isize) {
+        let count = self.tabs.len() as isize;
+        let here = self
+            .tabs
+            .iter()
+            .position(|(p, _)| *p == self.path)
+            .unwrap_or(0) as isize;
+        let path = self.tabs[(here + delta).rem_euclid(count) as usize]
+            .0
+            .clone();
+        self.switch_to(path);
+    }
+
+    // Closes the shown tab and moves to its neighbour; the last tab stays.
+    fn close_tab(&mut self) {
+        if self.tabs.len() < 2 {
+            return;
+        }
+        let here = self
+            .tabs
+            .iter()
+            .position(|(p, _)| *p == self.path)
+            .unwrap_or(0);
+        self.tabs.remove(here);
+        let path = self.tabs[here.min(self.tabs.len() - 1)].0.clone();
+        self.switch_to(path);
+    }
+
     fn switch_to(&mut self, path: PathBuf) {
         if path == self.path {
             return;
@@ -968,7 +1040,7 @@ impl App {
             Some(session) => {
                 let summary = tail::describe(&session.path);
                 let (project, label) = (summary.project, summary.label);
-                self.switch_to(session.path.clone());
+                self.open_chat(session.path.clone(), false);
                 format!("chat {}/{} · {project} · {label}", target + 1, all.len())
             }
             None if target < 0 => "already on the newest chat".to_string(),
@@ -1036,6 +1108,16 @@ impl App {
                 help.scroll_by(WHEEL_ROWS * wheel as i16);
             } else if click && !help.contains(col, row) {
                 self.help = None;
+            }
+            return;
+        }
+        if click && row == self.tab_row && self.tabs.len() > 1 {
+            let hit = self
+                .tab_cells
+                .iter()
+                .position(|&(a, b)| col >= a && col < b);
+            if let Some(path) = hit.and_then(|i| self.tabs.get(i)).map(|(p, _)| p.clone()) {
+                self.switch_to(path);
             }
             return;
         }
