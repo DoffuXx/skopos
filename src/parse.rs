@@ -679,10 +679,6 @@ impl Call {
         clock(self.start)
     }
 
-    pub fn finished_label(&self) -> String {
-        clock(self.end)
-    }
-
     pub fn diff_stats(&self) -> (usize, usize) {
         let count = |prefix| {
             self.patch

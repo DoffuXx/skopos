@@ -192,11 +192,17 @@ fn row_line(call: &Call, look: &Look) -> Line<'static> {
             } else {
                 (format!("  +{added}"), format!(" -{removed}"))
             };
+            // The tool's glyph is the accent color; a call that went wrong tints it like its status mark.
+            let glyph = if call.status == Status::Ok && !call.blocked() && !call.interrupted {
+                crate::style::tone(t, crate::style::Tone::Accent)
+            } else {
+                Style::new().fg(color)
+            };
             Line::from(vec![
                 Span::styled(format!("{icon} "), Style::new().fg(color)),
                 Span::styled(format!("{:<6}", call.elapsed_label()), dim),
                 Span::styled(marker, dim),
-                Span::raw(icons.tool(&call.name)),
+                Span::styled(icons.call(call), glyph),
                 Span::styled(
                     call.display_name().to_string(),
                     Style::new().add_modifier(Modifier::BOLD),
@@ -259,7 +265,10 @@ pub fn detail_text(
     let mut lines = vec![
         Line::from(vec![
             Span::styled(format!("{icon} "), Style::new().fg(color)),
-            Span::raw(icons.tool(&call.name)),
+            Span::styled(
+                icons.call(call),
+                crate::style::tone(t, crate::style::Tone::Accent),
+            ),
             Span::styled(
                 call.display_name().to_string(),
                 Style::new().add_modifier(Modifier::BOLD),
@@ -398,7 +407,6 @@ pub fn view_text(
 fn meta_lines(call: &Call, look: &Look) -> Vec<Line<'static>> {
     let t = &look.theme;
     let mut rows: Vec<(&str, String, Style)> = Vec::new();
-    rows.push(("Tool", call.display_name().to_string(), Style::new().bold()));
     if let Some(server) = call.server() {
         rows.push(("MCP server", server.to_string(), Style::new()));
     }
@@ -411,7 +419,6 @@ fn meta_lines(call: &Call, look: &Look) -> Vec<Line<'static>> {
     for (label, value) in [
         ("Duration", call.elapsed_label()),
         ("Started", call.started_label()),
-        ("Finished", call.finished_label()),
     ] {
         if !value.is_empty() {
             rows.push((label, value, Style::new()));

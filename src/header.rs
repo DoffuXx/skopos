@@ -112,13 +112,14 @@ fn cache(calls: &Calls, look: &Look) -> Option<Span<'static>> {
     let t = &look.theme;
     let left = ttl - age;
     let (text, color) = match left {
-        l if l <= 0 => ("cold".to_string(), Tone::Error),
-        l if l < 300 => (format!("{}m", l / 60 + 1), Tone::Warn),
-        l => (format!("{}m", l / 60), Tone::Accent),
+        l if l <= 0 => ("cold".to_string(), None),
+        l if l < 300 => (format!("{}m", l / 60 + 1), Some(Tone::Warn)),
+        l => (format!("{}m", l / 60), Some(Tone::Accent)),
     };
     Some(Span::styled(
         format!("{}{text}", look.icons.cache),
-        style::tone(t, color),
+        // A cold cache is a fact, not a fault, and every old chat has one: quiet, not red.
+        color.map_or_else(style::muted, |tone| style::tone(t, tone)),
     ))
 }
 

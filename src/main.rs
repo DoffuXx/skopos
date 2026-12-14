@@ -503,7 +503,7 @@ impl App {
         let total = detail.lines.len();
         frame.render_widget(
             Paragraph::new(detail)
-                .block(self.framed(" skopos · output ".into()))
+                .block(self.framed(" output ".into()))
                 .scroll((self.scroll, 0)),
             right,
         );
@@ -548,11 +548,7 @@ impl App {
             let answer = Text::from(ask_lines(ask, width, &self.hl, &self.look));
             text.lines.extend(rows::wrap(answer, width).lines);
         }
-        let title = format!(
-            " {}{} · details ",
-            self.look.icons.tool(&call.name),
-            call.name
-        );
+        let title = format!(" {}{} · details ", self.look.icons.call(call), call.name);
         if let Some(jump) = self.jump.take() {
             self.jump_to(&text, jump);
         }
@@ -715,15 +711,9 @@ impl App {
                 cost::short_count(t.cache_read)
             ));
         }
-        let problems = problems::count(&self.calls.list);
-        if problems > 0 {
-            parts.push(format!("{} {problems}", icons.warn));
-        }
+        // The failed-call count lives in the list title and the chat's file name in its tab, so neither repeats here.
         if let Some(branch) = &meta.branch {
             parts.push(format!("{}{branch}", icons.branch));
-        }
-        if let Some(name) = self.path.file_name() {
-            parts.push(name.to_string_lossy().into_owned());
         }
         let mut shown = String::new();
         for part in parts {
