@@ -44,8 +44,8 @@ use problems::Problems;
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Direction, Layout, Margin, Rect},
-    style::{Style, Stylize},
-    text::{Line, Text},
+    style::{Modifier, Style, Stylize},
+    text::{Line, Span, Text},
     widgets::{
         Block, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation,
         ScrollbarState,
@@ -475,11 +475,19 @@ impl App {
             self.state.select(Some(first.index));
         }
         let agents = self.calls.agent_infos();
+        // The frame takes two columns and the padding two more.
+        let list_width = usize::from(left.width.saturating_sub(4));
         let items: Vec<ListItem> = rows
             .iter()
             .map(|r| {
                 let note = agents.get(&r.index).map(|a| agent_note(a, &self.look));
-                row(&self.calls.list[r.index], &self.look, r, note.as_deref())
+                row(
+                    &self.calls.list[r.index],
+                    &self.look,
+                    r,
+                    note.as_deref(),
+                    list_width,
+                )
             })
             .collect();
         let problems = problems::count(&self.calls.list);
@@ -522,6 +530,17 @@ impl App {
             .with_selected(at);
         frame.render_stateful_widget(list, left, &mut shown);
         self.list_offset = shown.offset();
+        if rows.is_empty() {
+            let message = if self.calls.filter.is_empty() {
+                "waiting for calls…".to_string()
+            } else {
+                format!("no call matches /{}", self.calls.filter)
+            };
+            let inner = self
+                .framed(String::new(), true, None, left.width)
+                .inner(left);
+            frame.render_widget(Paragraph::new(message).style(style::muted()), inner);
+        }
         if let Some(at) = at {
             let inner = self
                 .framed(String::new(), true, None, left.width)
@@ -571,7 +590,11 @@ impl App {
                     )
                 })
             }
-            None => Text::from("no calls yet").dim(),
+            None => Text::from(vec![
+                Line::raw(""),
+                Line::from("Waiting for Claude Code…").dim(),
+                Line::from("New calls appear here as they happen.").dim(),
+            ]),
         };
         let max_scroll = overflow(&detail, right);
         self.scroll = if is_live && self.pin {
@@ -721,8 +744,28 @@ impl App {
         ])
         .areas(footer);
         if let Some((message, _)) = toast {
-            let style = style::tone(&self.look.theme, style::Tone::Key);
-            frame.render_widget(Paragraph::new(message.clone()).style(style), left_area);
+            // The message is a pill on the right, so the key hints stay where they are.
+            let pill = Line::from(vec![
+                Span::styled(
+                    format!(" {message} "),
+                    Style::new()
+                        .bg(self.look.theme.yellow.color())
+                        .fg(style::ink(self.look.theme.yellow))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+            ])
+            .right_aligned();
+            let hints = fit_words(
+                &self.hints(),
+                usize::from(footer.width).saturating_sub(message.width() + 8),
+            );
+            frame.render_widget(
+                Paragraph::new(style::hints(&self.look.theme, &hints)),
+                left_area,
+            );
+            frame.render_widget(Paragraph::new(pill), footer);
+            return;
         } else {
             let mut hints = self.hints();
             if let Some(percent) = self.tailer.progress() {
@@ -1407,7 +1450,7 @@ impl App {
             if cut < text.len() {
                 format!("copied the first {lines} lines (output too large for the clipboard)")
             } else {
-                format!("copied {lines} lines")
+                format!("copied {lines} line{}", if lines == 1 { "" } else { "s" })
             }
         };
         self.toast = Some((message, Instant::now()));

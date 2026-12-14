@@ -176,7 +176,12 @@ impl Picker {
         }
         if visible.is_empty() {
             frame.render_widget(
-                Paragraph::new("no chat matches").style(style::muted()),
+                Paragraph::new(if self.entries.is_empty() {
+                    "no chats found yet: start a Claude Code session and it shows up here"
+                } else {
+                    "no chat matches"
+                })
+                .style(style::muted()),
                 list,
             );
         }

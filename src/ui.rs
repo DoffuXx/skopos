@@ -43,7 +43,13 @@ fn status_style(status: Status, look: &Look) -> (&'static str, Color) {
 
 // One row of the list: the call's own line, indented under its parent if a subagent made it, and a fold marker
 // on a call that started one.
-pub fn row(call: &Call, look: &Look, info: &RowInfo, note: Option<&str>) -> ListItem<'static> {
+pub fn row(
+    call: &Call,
+    look: &Look,
+    info: &RowInfo,
+    note: Option<&str>,
+    width: usize,
+) -> ListItem<'static> {
     let mut line = row_line(call, look);
     if info.depth > 0 {
         let branch = if info.last { "  ╰─" } else { "  ├─" };
@@ -83,7 +89,39 @@ pub fn row(call: &Call, look: &Look, info: &RowInfo, note: Option<&str>) -> List
             ),
         );
     }
-    ListItem::new(line)
+    ListItem::new(clip(line, width))
+}
+
+// Cuts a line to `width` columns and says so with an ellipsis, so a long path reads as shortened, not broken.
+pub fn clip(line: Line<'static>, width: usize) -> Line<'static> {
+    let total: usize = line.spans.iter().map(Span::width).sum();
+    if total <= width || width == 0 {
+        return line;
+    }
+    let room = width - 1;
+    let mut out = Vec::new();
+    let mut used = 0;
+    for span in line.spans {
+        let w = span.width();
+        if used + w <= room {
+            used += w;
+            out.push(span);
+            continue;
+        }
+        let mut text = String::new();
+        for c in span.content.chars() {
+            let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            if used + cw > room {
+                break;
+            }
+            text.push(c);
+            used += cw;
+        }
+        out.push(Span::styled(text, span.style));
+        break;
+    }
+    out.push(Span::styled("…", Style::new().add_modifier(Modifier::DIM)));
+    Line::from(out)
 }
 
 // What a lookup's targets are called: reads and listings touch files, searches patterns, fetches URLs.
@@ -576,6 +614,15 @@ mod tests {
     }
 
     #[test]
+    fn a_long_line_is_cut_with_an_ellipsis_at_the_width() {
+        let line = Line::from(vec![Span::raw("ab "), Span::raw("cdefghijkl")]);
+        let cut = clip(line.clone(), 8);
+        let text: String = cut.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "ab cdef…");
+        assert_eq!(clip(line, 13).spans.len(), 2);
+    }
+
+    #[test]
     fn a_run_of_reads_says_how_many_files_when_some_repeat() {
         let mut calls = crate::parse::Calls::default();
         for (n, file) in ["a", "b", "a", "b", "a", "b"].iter().enumerate() {
@@ -596,7 +643,7 @@ mod tests {
         let info = rows[0];
         let fold = info.fold.unwrap();
         assert_eq!((fold.children, fold.unique), (5, 2));
-        let item = format!("{:?}", row(&calls.list[0], &look, &info, None));
+        let item = format!("{:?}", row(&calls.list[0], &look, &info, None, 80));
         assert!(item.contains("×6 · 2 files"), "{item}");
     }
 

@@ -51,6 +51,8 @@ pub fn selected(t: &Theme) -> Style {
     Style::new()
         .bg(t.selection.color())
         .add_modifier(Modifier::BOLD)
+        // Dim narration would be unreadable on the selection color.
+        .remove_modifier(Modifier::DIM)
 }
 
 // Text on a filled color: a dark shade of that color on a light one, a light shade on a dark one, so it reads on
