@@ -15,10 +15,10 @@ Set TypingSpeed 0
 # Launch off-camera so the shell prompt never appears.
 # HOME points at examples/home, so the chat picker lists made-up sessions instead of real ones.
 Hide
-Type "P=examples/home/.claude/projects; touch -h -d '5 minutes ago' $P/-work-shop-api/4c1e*.jsonl; touch -d '3 hours ago' $P/-work-reports-web/*; touch -d '2 days ago' $P/-work-shop-api/a93b*; touch -d '4 days ago' $P/-work-docs-site/*; touch -d '6 days ago' $P/-work-realtime-gateway/*"
+Type "P=examples/home/.claude/projects; touch -h -d '5 minutes ago' $P/-work-shop-api/4c1e*.jsonl; touch -d '3 hours ago' $P/-work-reports-web/*; touch -d '2 days ago' $P/-work-shop-api/a93b*; touch -d '4 days ago' $P/-work-docs-site/*; touch -d '6 days ago' $P/-work-realtime-gateway/*; touch -d '1 hour ago' $P/-work-docs-site/5be0*.jsonl; touch -h -d '2 hours ago' $P/-work-shop-ops/*.jsonl; rm -rf /tmp/skopos-demo-config"
 Enter
 # The fake claude script gives a canned answer, so the recording needs no network or login.
-Type "HOME=$PWD/examples/home SKOPOS_CLAUDE=examples/fake-claude.sh ./target/release/skopos $PWD/$P/-work-shop-api/4c1e0a52-7f3d-4b9a-a6c8-1e2f3d4b5c6d.jsonl"
+Type "XDG_CONFIG_HOME=/tmp/skopos-demo-config HOME=$PWD/examples/home SKOPOS_CLAUDE=examples/fake-claude.sh ./target/release/skopos $PWD/$P/-work-shop-api/4c1e0a52-7f3d-4b9a-a6c8-1e2f3d4b5c6d.jsonl"
 Enter
 Sleep 1s
 Show
@@ -123,19 +123,54 @@ Sleep 1.4s
 Type "t"
 Sleep 1.4s
 
-# p opens the chat picker; typing filters, enter opens
+# ! lists every failed, blocked or interrupted call; ? shows every key
+Type "g"
+Sleep 600ms
+Type "!"
+Sleep 2.5s
+Escape
+Sleep 500ms
+Type "?"
+Sleep 3s
+Escape
+Sleep 500ms
+
+# p opens the chat picker; typing filters, enter opens. This chat has a subagent.
 Type "p"
-Sleep 1.6s
-Type@80ms "web"
-Sleep 1.6s
-Down
-Sleep 800ms
+Sleep 1.4s
+Type@80ms "subag"
+Sleep 1.4s
 Enter
-Sleep 2s
+Sleep 1.5s
+
+# the subagent's calls fold under the call that started it: l unfolds, h folds
+Type "g"
+Down
+Down
+Down
+Sleep 1.5s
+Type "l"
+Sleep 3s
+Type "h"
+Sleep 1.5s
+
+# another chat: pipelines drawn as a rail, a docker ps table, a CI log with a strip of steps
+Type "p"
+Sleep 1.2s
+Type@80ms "ops"
+Sleep 1.2s
+Enter
+Sleep 1.5s
+Type "g"
+Down
+Sleep 3s
+Down
+Down
+Down
+Down
+Sleep 3s
 
 # tab steps to the next older chat, shift+tab back
-Tab
-Sleep 1.8s
 Tab
 Sleep 1.8s
 Shift+Tab

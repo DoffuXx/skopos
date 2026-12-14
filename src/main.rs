@@ -574,33 +574,56 @@ impl App {
             let style = Style::new().fg(self.look.theme.yellow.color());
             frame.render_widget(Paragraph::new(message.clone()).style(style), left_area);
         } else {
-            frame.render_widget(Paragraph::new(self.hints()).dim(), left_area);
+            let hints = fit_words(
+                &self.hints(),
+                usize::from(left_area.width).saturating_sub(1),
+            );
+            frame.render_widget(Paragraph::new(hints).dim(), left_area);
         }
         frame.render_widget(Paragraph::new(right).dim().right_aligned(), right_area);
     }
 
-    // The keys worth showing right now; everything else is behind `?`.
-    fn hints(&self) -> String {
+    // The keys worth showing right now, most important first; the footer drops whole items from the end when
+    // it is short of room, so a hint is never cut in half. Everything else is behind `?`.
+    fn hints(&self) -> Vec<String> {
         if self.view_open {
-            let found = if self.hit_label.is_empty() {
-                String::new()
-            } else {
-                format!(" · [{}]", self.hit_label)
-            };
-            let query = if self.query.is_empty() {
-                found
-            } else {
-                format!(" · /{}{found}", self.query)
-            };
-            format!(
-                "esc back · j/k scroll · / search · n/N next · e/E error · y copy · ? help{query}"
-            )
+            let mut hints = Vec::new();
+            if !self.query.is_empty() {
+                let found = if self.hit_label.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", self.hit_label)
+                };
+                hints.push(format!("/{}{found}", self.query));
+            }
+            hints.extend(
+                [
+                    "esc back",
+                    "? help",
+                    "j/k scroll",
+                    "/ search",
+                    "n/N next",
+                    "e/E error",
+                    "y copy",
+                ]
+                .map(String::from),
+            );
+            hints
         } else {
             let follow = if self.follow { "follow" } else { "paused" };
-            format!(
-                "{} rows · {follow} · j/k move · enter details · ! problems · p chats · ? help · q quit",
-                self.calls.list.len()
-            )
+            let mut hints: Vec<String> = [
+                "? help",
+                "j/k move",
+                "enter details",
+                "! problems",
+                "p chats",
+                "q quit",
+            ]
+            .map(String::from)
+            .into();
+            hints.push(format!("{} rows", self.calls.list.len()));
+            hints.push(follow.to_string());
+            hints
         }
     }
 
@@ -1205,6 +1228,23 @@ fn scrollbar(
     frame.render_stateful_widget(bar, area.inner(Margin::new(0, 1)), &mut state);
 }
 
+// As many of the items as fit in `room` columns, joined with " · "; never part of one.
+fn fit_words(items: &[String], room: usize) -> String {
+    let mut shown = String::new();
+    for item in items {
+        let next = if shown.is_empty() {
+            item.clone()
+        } else {
+            format!("{shown} · {item}")
+        };
+        if next.width() > room {
+            break;
+        }
+        shown = next;
+    }
+    shown
+}
+
 fn live_output(call: &Call) -> Option<LiveOutput> {
     call.live_path.as_ref().map(|path| {
         tail::read_tail(path, LIVE_TAIL_BYTES).unwrap_or(LiveOutput {
@@ -1240,4 +1280,23 @@ fn overflow(text: &Text<'static>, area: Rect) -> u16 {
         .len()
         .saturating_sub(inner.height as usize)
         .min(u16::MAX as usize) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_words;
+
+    #[test]
+    fn hints_drop_whole_items_from_the_end_never_part_of_one() {
+        let items: Vec<String> = ["? help", "j/k move", "enter details", "q quit"]
+            .map(String::from)
+            .into();
+        assert_eq!(
+            fit_words(&items, 80),
+            "? help · j/k move · enter details · q quit"
+        );
+        assert_eq!(fit_words(&items, 30), "? help · j/k move");
+        assert_eq!(fit_words(&items, 6), "? help");
+        assert_eq!(fit_words(&items, 3), "");
+    }
 }

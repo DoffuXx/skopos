@@ -6,6 +6,14 @@ A terminal viewer for what Claude Code is doing, live. Commands on the left, the
 
 Skopos tails the session transcript in `~/.claude/projects` and pairs each tool call with its result. It is read-only and nothing leaves your machine.
 
+## Install
+
+Download the archive for your platform from the [Releases page](https://github.com/DoffuXx/skopos/releases), check it against its `.sha256` file and unpack it. From 0.3.0 on, each release has Linux, macOS and Windows builds (0.2.0 has Linux only). Or build from source:
+
+```sh
+cargo install --git https://github.com/DoffuXx/skopos
+```
+
 ## Run
 
 ```sh
@@ -19,20 +27,26 @@ Use a release build: the syntax highlighter is slow in debug.
 | Flag | Effect |
 | --- | --- |
 | `--theme NAME\|FILE` | a [built-in theme](#themes) or a TOML file (also `SKOPOS_THEME`) |
+| `--no-mouse` | leave the mouse to the terminal, so you can select text (also `SKOPOS_MOUSE=off`) |
 | `--plain` | standard Unicode icons instead of Nerd Font glyphs (also `SKOPOS_ICONS=plain`) |
 | `-h`, `--help` | usage |
 
 ## Keys
 
+Press `?` in the app for this list.
+
 **Command list**
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` | select a row |
+| `j` / `k` (or ↑ / ↓) | select a row; folded subagent calls are skipped |
 | `Enter` | open the details view for the selected row |
 | `J` / `K` (or PageDown / PageUp) | scroll the output pane |
 | `f` | toggle follow |
 | `g` / `G` | top / bottom (`G` resumes follow) |
+| `h` / `l` | fold / unfold the calls a subagent made |
+| `e` / `E` | next / previous failed, blocked or interrupted call |
+| `!` | list every failed, blocked or interrupted call |
 | `[` / `]` | make the command list narrower / wider |
 | `s` | swap the two panes |
 | `o` | stack the panes (list on top) or put them side by side |
@@ -60,6 +74,8 @@ Use a release build: the syntax highlighter is slow in debug.
 | `Tab` / `Shift+Tab` | next older / next newer chat |
 | `t` | cycle the built-in themes |
 | `v` | switch the flow view (pipelines, CI steps) on or off |
+| `m` | mouse on or off |
+| `?` | the key list |
 
 ## What it shows
 
@@ -86,7 +102,33 @@ Use a release build: the syntax highlighter is slow in debug.
 - **Jump to errors.** `e` and `E` move between error lines, using the same rules that color them red, so `src/errors/x.ts` and `0 errors` are skipped.
 - **Copy.** `y` puts the selected call's output and stderr on the clipboard, with secrets redacted like on screen. It uses the terminal's clipboard escape (OSC 52), so it works over SSH and in WSL if your terminal supports it; inside tmux, set `set -g set-clipboard on`.
 - **Layout.** `[` and `]` resize the panes, `s` swaps them, `o` stacks them. On a wide terminal the details view stops stretching at 140 columns.
+- **Problems.** `!` lists every failed, blocked or interrupted call with the line that says why; `Enter` goes to it. `e` and `E` step through them from the list, and the title shows how many there are (`⚠ 3`).
+- **Mouse.** Click a row to select it and double-click to open its details. The wheel moves the selection over the list and scrolls the output pane when the pointer is over it. In the picker and the problems list, click a row to choose it, or click outside to close. `m` turns the mouse off, so the terminal can select text again (or start with `--no-mouse`).
 - **Chats.** `p` opens a picker over your 200 newest sessions, with the project, age and title of each. Type to filter (every word must match), `↑`/`↓` to move, `Enter` to open. `Tab` and `Shift+Tab` step to the next older or newer chat without opening the picker.
+
+## Subagents
+
+Claude Code writes each subagent's calls to its own file, `<session>/subagents/agent-<id>.jsonl`. Skopos follows those files and nests the calls under the one that started the subagent:
+
+```
+✓ 16.9s  Agent  ▾ 2 calls  Read the Laravel blog
+  ├─✓ 1.3s  ↳WebFetch  https://…
+  ╰─✓ 0.2s  ↳SubagentHandback
+```
+
+A subagent that is still running is open, so you can watch it work. Once it finishes it folds to `▸ 2 calls`, because a long one (hundreds of calls) would bury the main thread. `l` unfolds it and `h` folds it again; on one of its calls, `h` folds the parent and moves up to it. Calls from an agent that no call has claimed yet (a background agent that is still starting) are listed at the end.
+
+## Tokens and cost
+
+The footer shows what the chat has used so far, subagents included: `↑528.4k ↓289.1k ⚡42.7M · ~$12.76`. `↑` is new input plus cache writes, `↓` is output and `⚡` is cache reads. A prompt's details show what that turn used.
+
+The dollar figure is an estimate (`~`) from published per-token prices for the Fable, Opus, Sonnet and Haiku families, with cache reads and 5-minute cache writes priced separately. A model that is not in the table still has its tokens counted but is left out of the dollars, and the figure then ends in `+` to say it is a lower bound. Batch discounts, priority tiers and 1-hour cache writes are not modeled, so it can differ from a bill.
+
+A message's usage is repeated on each of its content blocks in the transcript, so it is counted once per message.
+
+## Remembered settings
+
+Skopos remembers your theme (if it is a built-in), the pane layout, the flow view and the mouse setting in `~/.config/skopos/state.toml`. A `--theme` flag or your own `theme.toml` always wins over the remembered theme.
 
 ## The flow view
 
@@ -144,6 +186,8 @@ vhs examples/gruvbox.tape && rm docs/gruvbox.gif
 ## Limits
 
 - Error and warning coloring is a keyword heuristic, so an unusual log format may be missed or over-colored.
+- Cost is an estimate (see above), and a subagent that is not linked to a call yet is shown at the end of the list instead of under its parent.
+- Mouse support takes over the terminal's own text selection; use `m` to switch it off, or hold Shift while dragging in most terminals.
 - The rail shows what the command says, not what each stage printed: the transcript only keeps the final output.
 - Command splitting handles one-line commands only; heredocs, multi-line scripts and anything with unbalanced quotes are left as written.
 - A table is drawn only when every line fits the header's columns, so a ragged or wrapped listing stays plain text. CI cleanup recognizes GitHub Actions logs only.
