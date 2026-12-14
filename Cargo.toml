@@ -6,7 +6,6 @@ description = "TUI viewer for live Claude Code tool calls: readable output, pipe
 license = "MIT"
 edition = "2024"
 repository = "https://github.com/DoffuXx/skopos"
-homepage = "https://github.com/DoffuXx/skopos"
 readme = "README.md"
 keywords = ["claude", "claude-code", "tui", "transcript", "viewer"]
 categories = ["command-line-utilities", "development-tools"]
