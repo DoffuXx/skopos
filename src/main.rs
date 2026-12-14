@@ -4,6 +4,8 @@ mod icons;
 mod mask;
 mod md;
 mod parse;
+mod picker;
+mod rows;
 mod shape;
 mod tail;
 mod theme;
@@ -15,31 +17,40 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use highlight::Highlighter;
 use icons::Icons;
 use parse::{Call, Calls, Status};
+use picker::{Outcome, Picker};
 use ratatui::{
     DefaultTerminal, Frame,
-    layout::{Constraint, Layout, Margin, Rect},
+    layout::{Constraint, Direction, Layout, Margin, Rect},
     style::{Modifier, Style, Stylize},
     text::Text,
-    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, List, ListItem, ListState, Paragraph},
 };
 use std::{
     collections::HashMap,
+    io::Write,
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tail::{LiveOutput, Tailer};
 use theme::Theme;
 use ui::{Look, ask_lines, detail_text, row, view_text};
 
 const SCROLL_STEP: u16 = 10;
+// Past this a line of text is too long to scan; the details view stops stretching on a wide terminal.
+const VIEW_MAX_WIDTH: u16 = 140;
+const TOAST_SECS: u64 = 3;
+// Terminals cap how much a clipboard escape may carry (often ~100 KB).
+const COPY_MAX_BYTES: usize = 90_000;
 // Only the end of a background log matters; this bounds the per-frame read.
 const LIVE_TAIL_BYTES: u64 = 64 * 1024;
 
 const USAGE: &str = "usage: skopos [--plain] [--theme NAME|FILE] [SESSION.jsonl]
 
   --plain        standard Unicode icons instead of Nerd Font glyphs (or SKOPOS_ICONS=plain)
-  --theme X      default, gruvbox, or a TOML file (or SKOPOS_THEME); with neither, ~/.config/skopos/theme.toml is used if present
+  --theme X      a built-in (default, gruvbox, nord, dracula, tokyo-night, catppuccin, solarized-dark,
+                 solarized-light, one-dark) or a TOML file (or SKOPOS_THEME); with neither,
+                 ~/.config/skopos/theme.toml is used if present. Press t to cycle the built-ins.
 
 With no session file, the newest transcript in ~/.claude/projects is followed.";
 
@@ -90,14 +101,25 @@ fn main() -> color_eyre::Result<()> {
         .path
         .or_else(tail::newest_session)
         .ok_or_else(|| eyre!("no session file found in ~/.claude/projects"))?;
+    // `t` continues from the theme in use, whether it was named, defaulted, or a file that matches a built-in.
+    let theme_index = Theme::NAMES
+        .iter()
+        .position(|name| Theme::builtin(name).as_ref() == Some(&theme));
     let terminal = ratatui::init();
-    let result = App::new(path, Look { icons, theme }).run(terminal);
+    let result = App::new(path, Look { icons, theme }, theme_index).run(terminal);
     ratatui::restore();
     result
 }
 
 // Keyed by (row, output length, pane width): tables re-flow when the pane resizes.
 type Cache = Option<((usize, usize, u16), Text<'static>)>;
+
+// Where the next search or error jump goes, resolved at render time when the rows are known.
+#[derive(Clone, Copy)]
+enum Jump {
+    Search { forward: bool },
+    Error { forward: bool },
+}
 
 struct App {
     path: PathBuf,
@@ -116,18 +138,34 @@ struct App {
     view_open: bool,
     view_scroll: u16,
     view_cache: Cache,
+    // Some while the user is typing a search in the details view; `query` is the committed one.
+    search_input: Option<String>,
+    query: String,
+    jump: Option<Jump>,
+    // The row the last jump landed on, so n/N step from there instead of from the scroll position.
+    hit_row: Option<usize>,
+    hit_label: String,
+    // A short confirmation (copied, nothing to copy) that replaces the key hints for a moment.
+    toast: Option<(String, Instant)>,
     // Questions asked about a row from the details view, keyed by row; answers arrive from a thread.
     asks: HashMap<usize, Ask>,
     // Some while the user is typing a question.
     input: Option<String>,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
+    // The chat chooser popup, and which built-in theme the `t` key is on (None for a theme loaded from a file).
+    picker: Option<Picker>,
+    theme_index: Option<usize>,
+    // Share of the screen the command list takes, whether the sides are swapped, and whether the panes stack.
+    split: u16,
+    swapped: bool,
+    stacked: bool,
     follow: bool,
     running: bool,
 }
 
 impl App {
-    fn new(path: PathBuf, look: Look) -> Self {
+    fn new(path: PathBuf, look: Look, theme_index: Option<usize>) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
             tailer: Tailer::new(path.clone()),
@@ -143,10 +181,21 @@ impl App {
             view_open: false,
             view_scroll: 0,
             view_cache: None,
+            search_input: None,
+            query: String::new(),
+            jump: None,
+            hit_row: None,
+            hit_label: String::new(),
+            toast: None,
             asks: HashMap::new(),
             input: None,
             tx,
             rx,
+            picker: None,
+            theme_index,
+            split: 40,
+            swapped: false,
+            stacked: false,
             follow: true,
             running: true,
         }
@@ -192,6 +241,9 @@ impl App {
             self.render_panes(frame, main);
         }
         self.render_footer(frame, footer);
+        if let Some(picker) = self.picker.as_mut() {
+            picker.draw(frame, frame.area(), &self.look);
+        }
     }
 
     fn framed(&self, title: String) -> Block<'static> {
@@ -201,9 +253,25 @@ impl App {
     }
 
     fn render_panes(&mut self, frame: &mut Frame, main: Rect) {
-        let [left, right] =
-            Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
-                .areas(main);
+        let direction = if self.stacked {
+            Direction::Vertical
+        } else {
+            Direction::Horizontal
+        };
+        let first = if self.swapped {
+            100 - self.split
+        } else {
+            self.split
+        };
+        let [a, b] = Layout::new(
+            direction,
+            [
+                Constraint::Percentage(first),
+                Constraint::Percentage(100 - first),
+            ],
+        )
+        .areas(main);
+        let (left, right) = if self.swapped { (b, a) } else { (a, b) };
 
         let items: Vec<ListItem> = self.calls.list.iter().map(|c| row(c, &self.look)).collect();
         let title = format!(
@@ -232,19 +300,14 @@ impl App {
                 // Running and live calls change every frame, so only finished ones are cached.
                 let cacheable = live.is_none() && call.status != Status::Running;
                 let key = (selected.unwrap_or(0), call.output.len(), right.width);
+                let width = usize::from(right.width.saturating_sub(2));
                 cached(&mut self.cache, key, cacheable, || {
-                    detail_text(
-                        call,
-                        live,
-                        &self.hl,
-                        &self.look,
-                        usize::from(right.width.saturating_sub(2)),
-                    )
+                    rows::wrap(detail_text(call, live, &self.hl, &self.look, width), width)
                 })
             }
             None => Text::from("no calls yet").dim(),
         };
-        let max_scroll = wrapped_overflow(&detail, right);
+        let max_scroll = overflow(&detail, right);
         self.scroll = if is_live && self.pin {
             max_scroll
         } else {
@@ -252,7 +315,6 @@ impl App {
         };
         frame.render_widget(
             Paragraph::new(detail)
-                .wrap(Wrap { trim: false })
                 .block(self.framed(" skopos · output ".into()))
                 .scroll((self.scroll, 0)),
             right,
@@ -268,34 +330,80 @@ impl App {
             self.view_open = false;
             return;
         };
+        let area = Rect {
+            width: area.width.min(VIEW_MAX_WIDTH),
+            ..area
+        };
         let live = live_output(call);
         let cacheable = live.is_none() && call.status != Status::Running;
         let key = (index, call.output.len(), area.width);
         let width = usize::from(area.width.saturating_sub(2));
         let mut text = cached(&mut self.view_cache, key, cacheable, || {
-            view_text(call, live, &self.hl, &self.look, width)
+            rows::wrap(view_text(call, live, &self.hl, &self.look, width), width)
         });
         // The answer is not cached: it changes when a reply lands, and it is short.
         if let Some(ask) = self.asks.get(&index) {
-            text.lines
-                .extend(ask_lines(ask, width, &self.hl, &self.look));
+            let answer = Text::from(ask_lines(ask, width, &self.hl, &self.look));
+            text.lines.extend(rows::wrap(answer, width).lines);
         }
-        self.view_scroll = self.view_scroll.min(wrapped_overflow(&text, area));
         let title = format!(
             " {}{} · details ",
             self.look.icons.tool(&call.name),
             call.name
         );
+        if let Some(jump) = self.jump.take() {
+            self.jump_to(&text, jump);
+        }
+        rows::mark(&mut text, &self.query);
+        self.view_scroll = self.view_scroll.min(overflow(&text, area));
         frame.render_widget(
             Paragraph::new(text)
-                .wrap(Wrap { trim: false })
                 .block(self.framed(title))
                 .scroll((self.view_scroll, 0)),
             area,
         );
     }
 
+    // Moves to the next (or previous) search match or error row, wrapping around at the ends.
+    fn jump_to(&mut self, text: &Text<'static>, jump: Jump) {
+        let (targets, forward, what) = match jump {
+            Jump::Search { forward } => (
+                rows::find(text, |l| rows::contains_ci(l, &self.query)),
+                forward,
+                "match",
+            ),
+            Jump::Error { forward } => (rows::find(text, shape::is_error), forward, "error"),
+        };
+        let top = usize::from(self.view_scroll);
+        let found = if forward {
+            targets
+                .iter()
+                .position(|&r| self.hit_row.map_or(r >= top, |h| r > h))
+                .or(if targets.is_empty() { None } else { Some(0) })
+        } else {
+            targets
+                .iter()
+                .rposition(|&r| self.hit_row.map_or(r < top, |h| r < h))
+                .or(targets.len().checked_sub(1))
+        };
+        let Some(at) = found else {
+            self.hit_row = None;
+            self.hit_label = format!("no {what}");
+            return;
+        };
+        self.hit_row = Some(targets[at]);
+        self.hit_label = format!("{what} {}/{}", at + 1, targets.len());
+        // Two rows of context above the hit.
+        self.view_scroll = u16::try_from(targets[at].saturating_sub(2)).unwrap_or(u16::MAX);
+    }
+
     fn render_footer(&self, frame: &mut Frame, footer: Rect) {
+        if let Some(search) = &self.search_input {
+            let line = format!("search › {search}▏  enter find · esc cancel");
+            let style = Style::new().fg(self.look.theme.yellow.color());
+            frame.render_widget(Paragraph::new(line).style(style), footer);
+            return;
+        }
         if let Some(input) = &self.input {
             // Sending is the one action that leaves the machine, so the prompt says so.
             let line = format!(
@@ -328,12 +436,30 @@ impl App {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        let hints = if self.view_open {
-            "esc back · j/k scroll · J/K page · g/G top/bottom · a ask Claude".to_string()
+        let toast = self
+            .toast
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(TOAST_SECS));
+        let hints = if let Some((message, _)) = toast {
+            message.clone()
+        } else if self.view_open {
+            let found = if self.hit_label.is_empty() {
+                String::new()
+            } else {
+                format!(" · [{}]", self.hit_label)
+            };
+            let query = if self.query.is_empty() {
+                found
+            } else {
+                format!(" · /{}{found}", self.query)
+            };
+            format!(
+                "esc back · j/k J/K g/G scroll · / search · n/N next · e/E error · y copy · a ask · p chats · t theme{query}"
+            )
         } else {
             let follow = if self.follow { "follow" } else { "paused" };
             format!(
-                "{} rows · {follow} · j/k move · enter details · f follow · q quit",
+                "{} rows · {follow} · j/k move · enter details · f follow · [ ] resize · s swap · o stack · y copy · p chats · tab next chat · t theme · q quit",
                 self.calls.list.len()
             )
         };
@@ -344,8 +470,12 @@ impl App {
     fn on_key(&mut self, key: KeyEvent) {
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {
             self.running = false;
+        } else if self.picker.is_some() {
+            self.on_picker_key(key);
         } else if self.view_open && self.input.is_some() {
             self.on_input_key(key.code);
+        } else if self.view_open && self.search_input.is_some() {
+            self.on_search_key(key.code);
         } else if self.view_open {
             self.on_view_key(key.code);
         } else {
@@ -354,10 +484,29 @@ impl App {
     }
 
     fn on_view_key(&mut self, code: KeyCode) {
+        if self.on_global_key(code) {
+            return;
+        }
         match code {
+            // Esc first clears an active search, then leaves the view.
+            KeyCode::Esc if !self.query.is_empty() => {
+                self.query.clear();
+                self.hit_row = None;
+                self.hit_label.clear();
+            }
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter | KeyCode::Backspace => {
                 self.view_open = false
             }
+            KeyCode::Char('/') => self.search_input = Some(String::new()),
+            KeyCode::Char('n') if !self.query.is_empty() => {
+                self.jump = Some(Jump::Search { forward: true })
+            }
+            KeyCode::Char('N') if !self.query.is_empty() => {
+                self.jump = Some(Jump::Search { forward: false })
+            }
+            KeyCode::Char('e') => self.jump = Some(Jump::Error { forward: true }),
+            KeyCode::Char('E') => self.jump = Some(Jump::Error { forward: false }),
+            KeyCode::Char('y') => self.copy_selected(),
             KeyCode::Char('j') | KeyCode::Down => {
                 self.view_scroll = self.view_scroll.saturating_add(1)
             }
@@ -393,6 +542,142 @@ impl App {
         }
     }
 
+    // Keys that mean the same in the list and in the details view: chat chooser, chat stepping, theme.
+    fn on_global_key(&mut self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::Char('p') => self.picker = Some(Picker::open(&self.path)),
+            KeyCode::Tab => self.step_session(1),
+            KeyCode::BackTab => self.step_session(-1),
+            KeyCode::Char('t') => self.cycle_theme(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn on_picker_key(&mut self, key: KeyEvent) {
+        match self.picker.as_mut().map(|p| p.key(key)) {
+            Some(Outcome::Close) => self.picker = None,
+            Some(Outcome::Open(path)) => {
+                self.picker = None;
+                self.switch_to(path);
+            }
+            _ => {}
+        }
+    }
+
+    // Starts over on another transcript; the layout and theme stay as they are.
+    fn switch_to(&mut self, path: PathBuf) {
+        if path == self.path {
+            return;
+        }
+        self.tailer = Tailer::new(path.clone());
+        self.path = path;
+        self.calls = Calls::default();
+        self.state = ListState::default();
+        self.scroll = 0;
+        self.shown = None;
+        self.pin = true;
+        self.cache = None;
+        self.view_cache = None;
+        self.view_open = false;
+        self.view_scroll = 0;
+        self.asks.clear();
+        self.input = None;
+        self.search_input = None;
+        self.query.clear();
+        self.hit_row = None;
+        self.hit_label.clear();
+        self.follow = true;
+    }
+
+    // Steps through the chats newest to oldest: +1 is the next older one, -1 the next newer one.
+    fn step_session(&mut self, delta: isize) {
+        let all = tail::sessions();
+        let here = all.iter().position(|s| s.path == self.path);
+        // A file opened by path is not in the list; stepping then starts from the newest.
+        let target = here.map_or(0, |i| i as isize + delta);
+        let message = match usize::try_from(target).ok().and_then(|i| all.get(i)) {
+            Some(session) => {
+                let summary = tail::describe(&session.path);
+                let (project, label) = (summary.project, summary.label);
+                self.switch_to(session.path.clone());
+                format!("chat {}/{} · {project} · {label}", target + 1, all.len())
+            }
+            None if target < 0 => "already on the newest chat".to_string(),
+            None => "already on the oldest chat".to_string(),
+        };
+        self.toast = Some((message, Instant::now()));
+    }
+
+    fn cycle_theme(&mut self) {
+        let next = self.theme_index.map_or(0, |i| (i + 1) % Theme::NAMES.len());
+        let name = Theme::NAMES[next];
+        let Some(theme) = Theme::builtin(name) else {
+            return;
+        };
+        self.theme_index = Some(next);
+        self.look.theme = theme;
+        self.hl = Highlighter::new(&self.look.theme);
+        // Cached text carries the old colors.
+        self.cache = None;
+        self.view_cache = None;
+        self.toast = Some((format!("theme: {name}"), Instant::now()));
+    }
+
+    fn on_search_key(&mut self, code: KeyCode) {
+        let Some(input) = self.search_input.as_mut() else {
+            return;
+        };
+        match code {
+            KeyCode::Esc => self.search_input = None,
+            KeyCode::Enter => {
+                self.query = self.search_input.take().unwrap_or_default();
+                self.hit_row = None;
+                self.hit_label.clear();
+                if !self.query.is_empty() {
+                    self.jump = Some(Jump::Search { forward: true });
+                }
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c) => input.push(c),
+            _ => {}
+        }
+    }
+
+    // Puts the selected call's output on the clipboard through the terminal (OSC 52).
+    fn copy_selected(&mut self) {
+        let call = self.state.selected().and_then(|i| self.calls.list.get(i));
+        let mut text = call.map(|c| c.output.clone()).unwrap_or_default();
+        if let Some(call) = call
+            && !call.stderr.is_empty()
+        {
+            text.push('\n');
+            text.push_str(&call.stderr);
+        }
+        let message = if text.is_empty() {
+            "nothing to copy".to_string()
+        } else {
+            let cut = (0..=COPY_MAX_BYTES.min(text.len()))
+                .rev()
+                .find(|&n| text.is_char_boundary(n))
+                .unwrap_or(0);
+            let sent = &text[..cut];
+            let mut out = std::io::stdout();
+            let _ = out
+                .write_all(rows::copy_sequence(sent).as_bytes())
+                .and_then(|()| out.flush());
+            let lines = sent.lines().count();
+            if cut < text.len() {
+                format!("copied the first {lines} lines (output too large for the clipboard)")
+            } else {
+                format!("copied {lines} lines")
+            }
+        };
+        self.toast = Some((message, Instant::now()));
+    }
+
     fn send_question(&mut self) {
         let typed = self.input.take().unwrap_or_default();
         let question = match typed.trim() {
@@ -426,6 +711,9 @@ impl App {
     }
 
     fn on_list_key(&mut self, code: KeyCode) {
+        if self.on_global_key(code) {
+            return;
+        }
         let last = self.calls.list.len().saturating_sub(1);
         let current = self.state.selected().unwrap_or(0);
         match code {
@@ -451,10 +739,18 @@ impl App {
                 self.pin = false;
                 self.scroll = self.scroll.saturating_sub(SCROLL_STEP)
             }
+            KeyCode::Char('y') => self.copy_selected(),
+            KeyCode::Char('[') => self.split = self.split.saturating_sub(5).max(20),
+            KeyCode::Char(']') => self.split = (self.split + 5).min(80),
+            KeyCode::Char('s') => self.swapped = !self.swapped,
+            KeyCode::Char('o') => self.stacked = !self.stacked,
             KeyCode::Enter if self.state.selected().is_some() => {
                 // New rows must not swap the call out from under an open view.
                 self.follow = false;
                 self.view_scroll = 0;
+                self.query.clear();
+                self.hit_row = None;
+                self.hit_label.clear();
                 self.view_open = true;
             }
             _ => {}
@@ -490,13 +786,11 @@ fn cached(
     text
 }
 
-// Wrapped lines beyond the visible height, so scrolling can stop at the real end.
-fn wrapped_overflow(text: &Text<'static>, area: Rect) -> u16 {
+// Rows beyond the visible height, so scrolling can stop at the real end.
+fn overflow(text: &Text<'static>, area: Rect) -> u16 {
     let inner = area.inner(Margin::new(1, 1));
-    let lines = Paragraph::new(text.clone())
-        .wrap(Wrap { trim: false })
-        .line_count(inner.width);
-    lines
+    text.lines
+        .len()
         .saturating_sub(inner.height as usize)
         .min(u16::MAX as usize) as u16
 }

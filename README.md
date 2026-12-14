@@ -18,11 +18,13 @@ Use a release build: the syntax highlighter is slow in debug.
 
 | Flag | Effect |
 | --- | --- |
-| `--theme NAME\|FILE` | `default`, `gruvbox`, or a TOML file (also `SKOPOS_THEME`) |
+| `--theme NAME\|FILE` | a [built-in theme](#themes) or a TOML file (also `SKOPOS_THEME`) |
 | `--plain` | standard Unicode icons instead of Nerd Font glyphs (also `SKOPOS_ICONS=plain`) |
 | `-h`, `--help` | usage |
 
 ## Keys
+
+**Command list**
 
 | Key | Action |
 | --- | --- |
@@ -31,9 +33,32 @@ Use a release build: the syntax highlighter is slow in debug.
 | `J` / `K` (or PageDown / PageUp) | scroll the output pane |
 | `f` | toggle follow |
 | `g` / `G` | top / bottom (`G` resumes follow) |
+| `[` / `]` | make the command list narrower / wider |
+| `s` | swap the two panes |
+| `o` | stack the panes (list on top) or put them side by side |
 | `q` | quit |
 
-In the details view: `j`/`k` scroll a line, `J`/`K` a page, `g`/`G` top and bottom, `a` asks Claude about the call, `Esc`, `q` or `Enter` go back.
+**Details view**
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` | scroll a line |
+| `J` / `K` | scroll a page |
+| `g` / `G` | top / bottom |
+| `/` | search the output (case-insensitive); `Enter` jumps to the first match |
+| `n` / `N` | next / previous match |
+| `e` / `E` | next / previous error line |
+| `a` | ask Claude about the call |
+| `Esc` | clear the search, then go back (`q` or `Enter` go back at once) |
+
+**Anywhere**
+
+| Key | Action |
+| --- | --- |
+| `y` | copy the selected call's output to the clipboard |
+| `p` | open the chat picker |
+| `Tab` / `Shift+Tab` | next older / next newer chat |
+| `t` | cycle the built-in themes |
 
 ## What it shows
 
@@ -44,10 +69,20 @@ In the details view: `j`/`k` scroll a line, `J`/`K` a page, `g`/`G` top and bott
 - **Edits as diffs.** `Edit` and `Write` show what changed: line numbers on both sides, +/- markers, syntax colors, and a `+2 -1` badge in the list.
 - **Output drawn by its shape.** JSON is pretty-printed, and an array of objects (a database result) becomes a table with columns in query order. Markdown results from MCP tools get headings, tables and highlighted fences. Image results show their type and size.
 - **Logs you can skim.** Error and warning lines are colored, `passed` goes green, and `path:line:col` and URLs stand out. Paths like `src/errors/x.ts` and counts like `0 errors` are not flagged.
-- Syntax highlighting for Bash commands, SQL queries, `Read` output (by file extension) and diffs.
+- **Long lines wrap** with a dim `↪` on each continuation row, so a wrapped line never reads as a new one.
+- **Long logs keep both ends.** Past 2,000 lines you get the first 400, a `… N lines hidden …` marker, and the rest from the end, because a build's verdict is at the bottom. A `Read` keeps the start of the file.
+- Syntax highlighting for Bash commands, SQL queries, `Read` output (by file extension, with right-aligned line numbers) and diffs.
 - Background commands (`run_in_background`) stream live, because Claude Code writes their output to a file as they run.
 - The details view adds metadata (times, tool ID, permission, output size) and the raw tool input.
 - Secrets that look like API keys, tokens or passwords are redacted before display.
+
+## Find your way around
+
+- **Search.** In the details view, `/` takes a query, highlights every match and jumps to the first. `n` and `N` step through them, and the footer shows `3/12`.
+- **Jump to errors.** `e` and `E` move between error lines, using the same rules that color them red, so `src/errors/x.ts` and `0 errors` are skipped.
+- **Copy.** `y` puts the selected call's output and stderr on the clipboard, with secrets redacted like on screen. It uses the terminal's clipboard escape (OSC 52), so it works over SSH and in WSL if your terminal supports it; inside tmux, set `set -g set-clipboard on`.
+- **Layout.** `[` and `]` resize the panes, `s` swaps them, `o` stacks them. On a wide terminal the details view stops stretching at 140 columns.
+- **Chats.** `p` opens a picker over your 200 newest sessions, with the project, age and title of each. Type to filter (every word must match), `↑`/`↓` to move, `Enter` to open. `Tab` and `Shift+Tab` step to the next older or newer chat without opening the picker.
 
 ## Ask Claude
 
@@ -57,7 +92,7 @@ This runs your own `claude` CLI in print mode with no tools and no saved session
 
 ## Themes
 
-`default` follows your terminal's background. `gruvbox` paints the whole screen:
+Nine built-in themes: `default`, `gruvbox`, `nord`, `dracula`, `tokyo-night`, `catppuccin`, `solarized-dark`, `solarized-light` and `one-dark`. Pick one with `--theme NAME`, or press `t` to cycle through them live. `default` follows your terminal's background; the others paint the whole screen. For example `gruvbox`:
 
 ![Skopos with the gruvbox theme](docs/gruvbox.png)
 
@@ -77,7 +112,7 @@ Skopos uses [Nerd Font](https://www.nerdfonts.com) glyphs by default, so run it 
 
 ## Demo
 
-`examples/demo-session.jsonl` is a synthetic session (a made-up project with a placeholder token), so the GIF and screenshot contain no real data. The answer in the Ask step of the GIF is canned: `examples/fake-claude.sh` stands in for `claude`. To re-record them with [VHS](https://github.com/charmbracelet/vhs), after `cargo build --release`:
+`examples/demo-session.jsonl` is a synthetic session (a made-up project with a placeholder token), and `examples/home` holds a few made-up chats for the picker, so the GIF and screenshot contain no real data (the tape sets `HOME` to that folder). The answer in the Ask step of the GIF is canned: `examples/fake-claude.sh` stands in for `claude`. To re-record them with [VHS](https://github.com/charmbracelet/vhs), after `cargo build --release`:
 
 ```sh
 vhs examples/demo.tape
@@ -87,6 +122,7 @@ vhs examples/gruvbox.tape && rm docs/gruvbox.gif
 ## Limits
 
 - Error and warning coloring is a keyword heuristic, so an unusual log format may be missed or over-colored.
+- Search covers the details view only, and a match split across a wrapped line break is not found.
 - Images are described, not displayed.
 - A foreground command's output reaches the transcript only after it exits, so Skopos cannot show it mid-run. Background commands do stream.
 - It reads Claude Code's internal transcript format, which can change between versions.

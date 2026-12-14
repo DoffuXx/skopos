@@ -13,9 +13,12 @@ Set WindowBar Colorful
 Set TypingSpeed 0
 
 # Launch off-camera so the shell prompt never appears.
+# HOME points at examples/home, so the chat picker lists made-up sessions instead of real ones.
 Hide
+Type "P=examples/home/.claude/projects; touch -h -d '5 minutes ago' $P/-work-shop-api/4c1e*.jsonl; touch -d '3 hours ago' $P/-work-reports-web/*; touch -d '2 days ago' $P/-work-shop-api/a93b*; touch -d '4 days ago' $P/-work-docs-site/*; touch -d '6 days ago' $P/-work-realtime-gateway/*"
+Enter
 # The fake claude script gives a canned answer, so the recording needs no network or login.
-Type "SKOPOS_CLAUDE=examples/fake-claude.sh ./target/release/skopos examples/demo-session.jsonl"
+Type "HOME=$PWD/examples/home SKOPOS_CLAUDE=examples/fake-claude.sh ./target/release/skopos $PWD/$P/-work-shop-api/4c1e0a52-7f3d-4b9a-a6c8-1e2f3d4b5c6d.jsonl"
 Enter
 Sleep 1s
 Show
@@ -76,3 +79,64 @@ Sleep 500ms
 # a Markdown table in the agent's narration
 Down
 Sleep 3.5s
+
+# --- output UX: jump to the error, search, layout, themes, chats ---
+
+# the failing test run again: e jumps to the next error line, / searches the output
+Type "g"
+Down
+Down
+Sleep 800ms
+Enter
+Sleep 1s
+Type "e"
+Sleep 1.8s
+Type "/"
+Type@60ms "expected"
+Enter
+Sleep 2.5s
+Escape
+Escape
+Sleep 500ms
+
+# resize, stack and swap the panes
+Type "]"
+Type "]"
+Sleep 1.2s
+Type "o"
+Sleep 2s
+Type "o"
+Type "s"
+Sleep 2s
+Type "s"
+Type "["
+Type "["
+Sleep 800ms
+
+# t cycles the built-in themes
+Type "t"
+Sleep 1.4s
+Type "t"
+Sleep 1.4s
+Type "t"
+Sleep 1.4s
+Type "t"
+Sleep 1.4s
+
+# p opens the chat picker; typing filters, enter opens
+Type "p"
+Sleep 1.6s
+Type@80ms "web"
+Sleep 1.6s
+Down
+Sleep 800ms
+Enter
+Sleep 2s
+
+# tab steps to the next older chat, shift+tab back
+Tab
+Sleep 1.8s
+Tab
+Sleep 1.8s
+Shift+Tab
+Sleep 2s
