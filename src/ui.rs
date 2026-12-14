@@ -58,11 +58,16 @@ pub fn row(call: &Call, look: &Look, info: &RowInfo, note: Option<&str>) -> List
         line.spans.insert(
             at,
             Span::styled(
-                format!(
-                    "  {arrow} {} {noun}{}",
-                    fold.children,
-                    note.map(|n| format!(" · {n}")).unwrap_or_default()
-                ),
+                if fold.run {
+                    // The first call stands for the whole run: `Read ×12`.
+                    format!("  {arrow} ×{}", fold.children + 1)
+                } else {
+                    format!(
+                        "  {arrow} {} {noun}{}",
+                        fold.children,
+                        note.map(|n| format!(" · {n}")).unwrap_or_default()
+                    )
+                },
                 fg(look.theme.aqua),
             ),
         );

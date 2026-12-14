@@ -959,11 +959,8 @@ impl App {
         let Some(selected) = self.state.selected() else {
             return;
         };
-        let target = if self.calls.list[selected].agent.is_some() {
-            self.calls.parent_of(selected)
-        } else {
-            Some(selected)
-        };
+        // Inside a subagent or a run the fold is the parent's; anywhere else it is the call's own.
+        let target = self.calls.parent_of(selected).or(Some(selected));
         let Some(target) = target else {
             return;
         };

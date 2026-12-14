@@ -88,6 +88,8 @@ pub struct RowInfo {
 pub struct Fold {
     pub children: usize,
     pub collapsed: bool,
+    // A run of the same tool folded into its first call, rather than the calls of a subagent.
+    pub run: bool,
 }
 
 #[derive(Default)]
@@ -147,6 +149,11 @@ pub struct Call {
     start: Option<DateTime<Utc>>,
     end: Option<DateTime<Utc>>,
 }
+
+// A run of this many finished calls of one tool folds into its first call.
+const RUN_MIN: usize = 3;
+// Only lookups group: a dozen reads are noise, but each shell command, edit or MCP call says something of its own.
+const LOOKUPS: [&str; 6] = ["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch"];
 
 #[derive(Default)]
 pub struct Calls {
@@ -313,9 +320,50 @@ impl Calls {
         claims
     }
 
-    // The call that started the subagent which made call `i`.
+    // Runs of finished calls of one tool, as (first, last) list indexes. Failed, blocked, interrupted and running
+    // calls, subagent calls and the calls that started a subagent break a run, so they always stay visible.
+    fn runs(&self, claims: &HashMap<usize, String>) -> Vec<(usize, usize)> {
+        let groupable = |i: usize| {
+            let c = &self.list[i];
+            c.kind == Kind::Tool
+                && LOOKUPS.contains(&c.name.as_str())
+                && c.agent.is_none()
+                && c.status == Status::Ok
+                && !c.blocked()
+                && !c.interrupted
+                && !claims.contains_key(&i)
+        };
+        let mut runs = Vec::new();
+        let mut i = 0;
+        while i < self.list.len() {
+            if !groupable(i) {
+                i += 1;
+                continue;
+            }
+            let mut end = i;
+            while end + 1 < self.list.len()
+                && groupable(end + 1)
+                && self.list[end + 1].name == self.list[i].name
+            {
+                end += 1;
+            }
+            if end + 1 - i >= RUN_MIN {
+                runs.push((i, end));
+            }
+            i = end + 1;
+        }
+        runs
+    }
+
+    // The call that started the subagent which made call `i`, or the first call of the run `i` is folded into.
     pub fn parent_of(&self, i: usize) -> Option<usize> {
-        let agent = self.list[i].agent.as_deref()?;
+        let Some(agent) = self.list[i].agent.as_deref() else {
+            return self
+                .runs(&self.claims())
+                .into_iter()
+                .find(|&(first, last)| first < i && i <= last)
+                .map(|(first, _)| first);
+        };
         self.claims()
             .into_iter()
             .find(|(_, a)| a == agent)
@@ -364,7 +412,8 @@ impl Calls {
     // The list as shown: each subagent's calls right under the call that started it. A finished agent starts folded
     // (a long one would bury the main thread); `toggled` holds the calls whose default the user flipped.
     pub fn rows(&self, toggled: &HashSet<String>) -> Vec<RowInfo> {
-        let mut rows = self.all_rows(toggled);
+        // A filter shows every match on its own, so nothing is grouped while one is active.
+        let mut rows = self.all_rows(toggled, self.filter.is_empty());
         if !self.filter.is_empty() {
             rows.retain(|r| self.matches_filter(r.index));
         }
@@ -393,7 +442,7 @@ impl Calls {
             .all(|w| haystack.contains(w))
     }
 
-    fn all_rows(&self, toggled: &HashSet<String>) -> Vec<RowInfo> {
+    fn all_rows(&self, toggled: &HashSet<String>, group: bool) -> Vec<RowInfo> {
         let mut by_agent: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, call) in self.list.iter().enumerate() {
             if let Some(agent) = &call.agent {
@@ -401,10 +450,43 @@ impl Calls {
             }
         }
         let claims = self.claims();
+        let runs = if group {
+            self.runs(&claims)
+        } else {
+            Vec::new()
+        };
         let mut claimed: HashSet<&str> = HashSet::new();
         let mut rows = Vec::with_capacity(self.list.len());
         for (i, call) in self.list.iter().enumerate() {
             if call.agent.is_some() {
+                continue;
+            }
+            // A run is shown as its first call; the rest follow it when it is open.
+            if runs.iter().any(|&(first, last)| first < i && i <= last) {
+                continue;
+            }
+            if let Some(&(first, last)) = runs.iter().find(|&&(first, _)| first == i) {
+                let collapsed = !toggled.contains(&call.id);
+                rows.push(RowInfo {
+                    index: i,
+                    depth: 0,
+                    last: false,
+                    fold: Some(Fold {
+                        children: last - first,
+                        collapsed,
+                        run: true,
+                    }),
+                });
+                if !collapsed {
+                    for kid in first + 1..=last {
+                        rows.push(RowInfo {
+                            index: kid,
+                            depth: 1,
+                            last: kid == last,
+                            fold: None,
+                        });
+                    }
+                }
                 continue;
             }
             let kids: &[usize] = claims
@@ -427,6 +509,7 @@ impl Calls {
                 fold: (!kids.is_empty()).then_some(Fold {
                     children: kids.len(),
                     collapsed,
+                    run: false,
                 }),
             });
             if !collapsed {
@@ -1018,6 +1101,63 @@ mod tests {
     }
 
     #[test]
+    fn three_or_more_finished_calls_of_one_tool_fold_into_the_first() {
+        let mut c = Calls::default();
+        let mut call = |id: &str, name: &str, error: bool| {
+            c.feed(&format!(
+                r#"{{"type":"assistant","uuid":"u{id}","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{{"file_path":"/f{id}"}}}}]}}}}"#
+            ));
+            c.feed(&format!(
+                r#"{{"type":"user","uuid":"r{id}","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"x","is_error":{error}}}]}}}}"#
+            ));
+        };
+        // Four reads, a bash, two reads (too few), then three reads with a failure in the middle.
+        for (id, name, error) in [
+            ("a", "Read", false),
+            ("b", "Read", false),
+            ("c", "Read", false),
+            ("d", "Read", false),
+            ("e", "Bash", false),
+            ("f", "Read", false),
+            ("g", "Read", false),
+            ("h", "Read", false),
+            ("i", "Read", true),
+            ("j", "Read", false),
+        ] {
+            call(id, name, error);
+        }
+        let shown = |c: &Calls, toggled: &HashSet<String>| {
+            c.rows(toggled)
+                .iter()
+                .map(|r| (r.index, r.depth))
+                .collect::<Vec<_>>()
+        };
+        let none = HashSet::new();
+        // The run of four folds to its first call; the three reads before the failure fold too.
+        assert_eq!(shown(&c, &none), [(0, 0), (4, 0), (5, 0), (8, 0), (9, 0)]);
+        let rows = c.rows(&none);
+        assert_eq!(
+            rows[0].fold,
+            Some(Fold {
+                children: 3,
+                collapsed: true,
+                run: true
+            })
+        );
+        // Open, the other calls of the run sit under it, and each knows its parent.
+        let open: HashSet<String> = ["a".to_string()].into();
+        assert_eq!(
+            &shown(&c, &open)[..5],
+            [(0, 0), (1, 1), (2, 1), (3, 1), (4, 0)]
+        );
+        assert_eq!(c.parent_of(2), Some(0));
+        assert_eq!(c.parent_of(0), None);
+        // A filter shows every match on its own.
+        c.filter = "read".into();
+        assert_eq!(c.rows(&none).len(), 9);
+    }
+
+    #[test]
     fn a_filter_keeps_only_the_calls_whose_tool_summary_or_state_match() {
         let mut c = Calls::default();
         for (id, name, input) in [
@@ -1132,7 +1272,8 @@ mod tests {
             rows[1].fold,
             Some(Fold {
                 children: 2,
-                collapsed: true
+                collapsed: true,
+                run: false
             })
         );
         // Flipping the default expands it again.

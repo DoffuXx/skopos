@@ -122,6 +122,8 @@ Claude Code writes each subagent's calls to its own file, `<session>/subagents/a
   ╰─✓ 0.2s  ↳SubagentHandback
 ```
 
+Three or more lookups in a row (`Read`, `Grep`, `Glob`, `LS`, `WebFetch`, `WebSearch`) fold into the first call as `Read ▸ ×12`, so a long exploration does not push the real work off screen. `l` opens the run and `h` folds it; a failed or running call is never hidden inside one, and shell commands, edits and MCP calls are never grouped.
+
 A subagent that is still running is open, so you can watch it work. Once it finishes it folds to `▸ 2 calls`, because a long one (hundreds of calls) would bury the main thread. `l` unfolds it and `h` folds it again; on one of its calls, `h` folds the parent and moves up to it. A call that started a subagent says what it used (`▸ 3 calls · 72.3k tok`) and `⟳ running` while the agent is still working. Its details open with the agent's kind and state, its description, how many calls it made and what it used, then the prompt it was given and what it handed back, both as readable text:
 
 ```

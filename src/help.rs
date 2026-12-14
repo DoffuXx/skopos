@@ -23,7 +23,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "/",
                 "filter the list: words match the tool, summary or state (failed, blocked)",
             ),
-            ("h / l", "collapse / expand a subagent's calls"),
+            (
+                "h / l",
+                "collapse / expand a subagent's calls or a run of one tool (×12)",
+            ),
             ("e / E", "next / previous failed or blocked call"),
             ("!", "list every failed, blocked or interrupted call"),
             ("[ ]   s   o", "resize the panes, swap them, stack them"),
